@@ -838,7 +838,8 @@ int special_steady_ext(void) { return special_steady(); }   /* for the camera: a
 static u32 g_lock_ms;   /* when the game last had a lock-on target (during a special) */
 static int locked_now(void) { return g_lock_ms && GetTickCount() - g_lock_ms < 300; }
 static u32 g_lock_t;   /* the lock-on target the game offered during a special */
-u32 aim_is_character(u32 t) { int sp = lock_mode(); if (t) cand_add((u8 *)t); if (t && sp) { g_lock_ms = GetTickCount() | 1; g_lock_t = t; } return !x_held() && !sp; }   /* lock-on: cleared (1) unless X is held or a special is on */
+static int mouse_turning(void) { extern u32 g_mouse_move_t; return GetTickCount() - g_mouse_move_t < 500; }   /* as online (net_turning, 30 steps): while the mouse turns, the special's lock lets go */
+u32 aim_is_character(u32 t) { int sp = lock_mode() && !mouse_turning(); if (t) cand_add((u8 *)t); if (t && sp) { g_lock_ms = GetTickCount() | 1; g_lock_t = t; } return !x_held() && !sp; }   /* lock-on: cleared (1) unless X is held or a special is on */
 u32 g_rt;   /* the reticle's object as the game had it (before it is hidden) */
 static int lock_char_now(void) { extern u8 *g_forced; if (!lock_mode()) return 0; u8 *r = (u8 *)g_rt; if (!r || !readable(r + 0x5D0, 4)) return 0;   /* the targeting object's +0x5D0: the locked character */
     /* (a swiped-to target is used through lock_target; nothing is written into the game's lock any more - that froze it) */
@@ -951,7 +952,7 @@ u8 *lock_target(void) { u8 *t = lock_target_(); extern u8 *g_cover_block_tg; ext
     if (t && t == g_cover_block_tg && (s32)(g_cover_block_until - GetTickCount()) > 0 && fattr_cached("coverunlock.txt") != 0xFFFFFFFF) { if (g_forced == t) g_forced = 0; return 0; }
     return t; }
 u32 aim_reticle_keep(u32 t) { g_rt = t; if (t > 0x10000 && readable((void *)(t + 0xC), 4)) { u32 k = *(u32 *)(t + 0xC); if (k > 0x10000 && readable((void *)(k + 4), 4) && *(u32 *)(k + 4) == 16) g_t16 = GetTickCount() | 1; }
-    return (x_held() && g_x_src != 1) || lock_mode() ? t : 0; }
+    return (x_held() && g_x_src != 1) || (lock_mode() && !mouse_turning()) ? t : 0; }
 __attribute__((naked)) static void lock_stub1(void) { __asm__ volatile(
     "cmpl $0, _g_online\n\t je 3f\n\t testl %edi, %edi\n\t jz 2f\n\t pushal\n\t pushl %ebx\n\t call _net_blank\n\t addl $4, %esp\n\t testl %eax, %eax\n\t popal\n\t jz 2f\n\t"
     "pushl %edi\n\t xorl %edi, %edi\n\t call 2f\n\t popl %edi\n\t ret\n"
@@ -1636,6 +1637,7 @@ void aim_fix(u8 *w, float *pos, float *dir) {
           if (lock_target() || locked_now()) real_t = nw0 | 1;
           if (!real_t || nw0 - real_t > 1000) sp = 0; }
       /* (zoomed in: re-aimed at the screen centre, the scope's crosshair - see g_scoped) */
+      if (sp && fattr_cached("oldspecialshots.txt") == 0xFFFFFFFF) return;   /* Dec 6 (user: "make offline behave just like online"): her special's shots are the game's own, as online; the steering below at a chosen enemy missed when the mouse aimed elsewhere. oldspecialshots.txt = that steering */
       if (sp) {   /* during a special (Flint's auto-lock): aim from the muzzle at the locked character's chest (the game's own aim missed
                      at long range); no locked character: the game aims. nolockaim.txt = always the game's aim */
           int aimed = 0;   /* no target found -> the game's aim (Flint's special hits through it; crosshair aim made her miss). specialcrosshair.txt = crosshair aim */
@@ -2485,7 +2487,7 @@ __attribute__((naked)) static void bone_stub(void) { __asm__ volatile(
    bodylag.txt = the game's own turning. */
 void body_target(u8 *c) {
     static u32 off = 2, tl; u32 nw = GetTickCount(); if (nw - tl > 1000) { tl = nw; off = fattr_cached("bodylag.txt") != 0xFFFFFFFF; }
-    int net_body(u8 *); if (g_online ? !net_body(c) : off || c != (u8 *)g_player_char || !g_mouse_on) return; if (*(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) return;
+    int net_body(u8 *); if (g_online ? !net_body(c) : off || c != (u8 *)g_player_char || !g_mouse_on || lock_mode()) return;   /* (Flint's lock-on special: the game turns her, as online since v0.121) */ if (*(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) return;
     float *A = (float *)(c + 0x5BC), h = 3.14159265f - atan2_ext(A[6], A[0]); while (h < 0) h += 6.2831853f; while (h >= 6.2831853f) h -= 6.2831853f;
     *(float *)(c + 0x4A0) = h; *(float *)(c + 0x5FC) = 1000.0f; }
 __attribute__((naked)) static void body_stub(void) { __asm__ volatile(

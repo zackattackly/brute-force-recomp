@@ -473,4 +473,16 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   Single-player arm poses (sprint) still know only Tex's skeleton.
   v0.119 stretched the models: it counted the bones as parts lying one after another in memory (found 11 of Tex's 90, 44 of Hawk's 94; only those turned). v0.120 takes the
   number from the skeleton (90 / 54 / 90 / 94).
+- Twelfth match (Dec 4, v0.120, several chapters, same world throughout). User: Flint misses in her special, can't pick up / interact, the turn is gone after a new chapter.
+  v0.121 (built, not yet played): (1) `own_bones` looks for the hands (+0x3F8 / +0x3FC) in the bone records at each skeleton's index; the parts lie 0x80 apart only in the
+  first chapter. (2) Online `g_rt` was never set (aim_reticle_keep runs offline only), so Interact (E, `interact_target`) never pressed X; `net_fric` sets it now. (3) In the
+  lock-on special (record flag 8) `net_body` is off: the game's own camera rate and body turn, as before v0.116; `pic_body` leaves it too. (3) changes the steps.
+  User (solo test mode): Flint's special works. Single-player too now: `body_target` leaves the body to the game during `lock_mode()`.
+  User: no mouse in her special offline: aim_is_character kept the game's lock all the time. Now, as online, it lets go while the mouse moved in the last 0.5 s (`mouse_turning`; also aim_reticle_keep's pull).
+  Then "missing shots": aim_fix still steered each special shot at an enemy it chose (shot_target), wherever the mouse aimed. Now the special's shots are the game's own, as online (oldspecialshots.txt = the steering).
+- "Big fps drops" in the twelfth match (m13, user host): bursts where the host waited for the friend's inputs (up to ~200 ms at a time, 1-2 s of every 2 s at worst,
+  "fewest ready 0"); its own delay (8) never changed: only a joined PC raised its delay, on its own waits, which helps the OTHER PC. (The "[sync] check ... waited" counts are
+  GetTickCount-coarse: a wait counts from 16 ms.) v0.121: a PC that waited 32 ms or more sets flag 0x80 in its records for 1.5 s (`net_waiting`); every other PC then raises its
+  own delay by 2 (at most every 2 s, up to 20; `net_peer_wait`), and lowers it by 2 after a minute without. diff_rec now reads only bits 5-6. Changes the records: all need it.
+  Also some drops with no waiting at all (86% shown, e.g. after loads): not looked into.
 - nettest.txt = solo missions with the online code, good for testing the picture alone. Delete it before a real match.

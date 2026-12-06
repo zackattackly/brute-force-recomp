@@ -20,7 +20,8 @@ u32 net_flags(u8 *c) { NetP *p = net_of(c); return p ? p->flags : 0; }   /* 1 mo
    match: "can't turn for about five seconds"). Only what is in the records decides it, so it is the same on every PC. */
 static u32 net_turning(NetP *p) { return p && p->step - p->mv < 30; }
 u32 net_blank(u8 *c) { u32 f = net_flags(c); return (f & 1) && (!(f & 0x18) || ((f & 0x18) == 8 && net_turning(net_of(c)))); }   /* the lock-on's target is hidden (aim assist off), as offline */
-u32 net_fric(u8 *c) { u32 f = net_flags(c); if (!(f & 1)) return 1; return f & 0x18 && !net_blank(c) ? *(u32 *)(c + 0x5E4) : 0; }   /* 1 = the game's own friction and pull */
+u32 net_fric(u8 *c) { extern u32 g_rt; if (c == (u8 *)g_player_char) g_rt = *(u32 *)(c + 0x5E4);   /* what is under the reticle, for Interact (E); online it was never noted, so E did nothing */
+    u32 f = net_flags(c); if (!(f & 1)) return 1; return f & 0x18 && !net_blank(c) ? *(u32 *)(c + 0x5E4) : 0; }   /* 1 = the game's own friction and pull */
 static u32 g_replay;   /* netreplay.txt: a mission is played by itself, the same inputs at every step, fixed steps, fixed seed; what each step did goes to replayN.bin: two runs must be equal */
 static u32 g_nettest;   /* nettest.txt: the online way of playing (mouse through the record, the game's camera) in a mission, to try it on one PC */
 int rep_view(void);
@@ -45,7 +46,7 @@ static u32 __thiscall diff_session(u8 *game, s32 v) {   /* a campaign match star
     g_diff = v; g_diff_set = 1; diff_log(g_diff_host ? " in the session (this PC is the host)" : " in the session"); out("  [sync] this PC's own: "); out(g_diff_own < 0 ? "easy" : g_diff_own ? "hard" : "normal"); out(g_crlf);
     return ((u32 (__thiscall *)(void *, s32))0x7C750)(game, g_diff_host ? g_diff_own : v) & 255; }
 static u32 diff_code(void) { if (g_nettest_()) { g_diff_own = diff_local(); g_diff_host = 1; } else if (!g_diff_host) return 0; return g_diff_own == -4 ? 1 << 5 : g_diff_own == 0 ? 2 << 5 : g_diff_own == 4 ? 3 << 5 : 0; }
-static void diff_rec(u32 f) { u32 k = f >> 5 & 7; if (k < 1 || k > 3) return; s32 v = (s32)k * 4 - 8; if (v == g_diff && g_diff_set) return; g_diff = v; g_diff_set = 1; diff_log(", from the host's inputs"); }
+static void diff_rec(u32 f) { u32 k = f >> 5 & 3; if (k < 1 || k > 3) return; s32 v = (s32)k * 4 - 8; if (v == g_diff && g_diff_set) return; g_diff = v; g_diff_set = 1; diff_log(", from the host's inputs"); }
 /* Dead squad members come back at the next chapter (user, Dec 4). At a chapter's end 0x816F0 writes every member to the campaign (alive, health, weapons, ammo) and
    the next chapter builds the squad from it (0x129080). "Alive" is now always written, and for a dead one "has data" = 0: full health and the usual weapons. */
 static void squad_patch(void) { static const u8 a0[5] = {0x0F, 0xB6, 0x54, 0x24, 0x13}, a1[5] = {0xBA, 1, 0, 0, 0},
@@ -58,6 +59,8 @@ static void diff_patch(void) { u8 *p = (u8 *)0x1EEF81; if (*(u32 *)0x7C720 == 0x
 static u32 g_fire_t;   /* the player's fire button, last seen held in a step */
 static float g_net_sp, g_net_cum;   /* the pitch as sent last; all changes of it so far (g_mp_p: up to each record) */
 static float g_net_pend; static s32 g_net_lx, g_net_ly; static int g_net_init; static u8 *g_net_pc;
+static u32 net_waiting(void);   /* 0x80: this PC had to wait for the others' inputs lately (Dec 6) */
+void net_peer_wait(void);
 void net_fill(u32 pad, u8 *rec) {   /* this PC's record for step + 3, just before it is queued and sent (once per step) */
     for (int i = 0xA; i < 0x14; i++) rec[i] = 0;
     *(u16 *)(rec + 0x10) = g_fill_st > 16 ? tr_hash(g_fill_st - 16) : 0;
@@ -77,19 +80,20 @@ void net_fill(u32 pad, u8 *rec) {   /* this PC's record for step + 3, just befor
                 g_view_pitch = *(float *)(c + 0x5F4) + g_net_cum - g_mp_p[g_mp_cur] - g_cv_p; if (g_view_pitch > 1.047f) g_view_pitch = 1.047f; if (g_view_pitch < -1.047f) g_view_pitch = -1.047f; g_net_sp = g_view_pitch + g_cv_p; }
             else { *(s16 *)(rec + 0xC) = (s16)(s32)(sp * 20000.0f); g_net_cum += sp - g_net_sp; g_net_sp = sp; } }
         g_mp_yaw += (float)y / 20000.0f; if (g_aiming) f |= 4; if (x_held()) f |= 0x10; }
-    if (g_sprinting) f |= 2; g_mp_on = on && c; g_mp_seq = (g_mp_seq + 1) & 255; g_mp_y[g_mp_seq] = g_mp_yaw; g_mp_p[g_mp_seq] = g_net_cum; f |= g_mp_seq << 8 | diff_code();
+    if (g_sprinting) f |= 2; g_mp_on = on && c; g_mp_seq = (g_mp_seq + 1) & 255; g_mp_y[g_mp_seq] = g_mp_yaw; g_mp_p[g_mp_seq] = g_net_cum; f |= g_mp_seq << 8 | diff_code() | net_waiting();
     *(u16 *)(rec + 0xE) = (u16)f; *(u16 *)(rec + 0x12) = NET_MARK; }
 void net_rec(u8 *dev, u8 *rec) {   /* every PC, every player: the record of the step that is about to run */
     u32 n = *(u32 *)(dev + 0xC0); if (n < 1 || n > 8) return; NetP *p = &g_np[n]; int ok = *(u16 *)(rec + 0x12) == NET_MARK;
     p->step = g_step(); p->flags = ok ? *(u16 *)(rec + 0xE) : 0; p->yaw = ok ? *(s16 *)(rec + 0xA) : 0; p->pitch = ok ? *(s16 *)(rec + 0xC) : 0; if (p->mv > p->step) p->mv = 0x80000000u; if (p->yaw > 80 || p->yaw < -80) p->mv = p->step; if (ok && p->c && p->c == (u8 *)g_player_char) { g_mp_cur = p->flags >> 8 & 255; if (rec[9] > 30) g_fire_t = GetTickCount() | 1; }
     if (ok) diff_rec(p->flags);
+    if (ok && (p->flags & 0x80) && p->c && p->c != (u8 *)g_player_char) net_peer_wait();
     if (ok && p->step > 16) tr_peer(n, p->step - 16, *(u16 *)(rec + 0x10));
     u32 h = 2166136261u; for (int i = 0; i < 36; i++) h = (h ^ rec[i]) * 16777619u; p->hash = h; }
 /* Dec 4 (ninth match: "their body should be locked to turning like Tex"): the game turns a body after the aim at the pace of its motion (+0x5FC), measured up to ~48
    degrees behind in a turn, more at the start of one. Every player's character with a mouse now has its body at the aim, as offline (body_target): part of the
    step, only from the record and the character, so the same on every PC. (atan2_ext is our own polynomial.) */
 static u32 g_nb_at[9];   /* the step a player's character was last handled in */
-int net_body(u8 *c) { NetP *p = net_of(c); if (!p || !(p->flags & 1) || (c[0x70] & 1)) return 0; u32 d = g_step() - g_nb_at[p - g_np]; if (d >= 2) return 0; static u8 *last; static u32 nl; if (c != last && nl < 40) { last = c; nl++; out("  [body] held to the aim: character "); hex((u32)c); out(g_crlf); } return 1; }
+int net_body(u8 *c) { NetP *p = net_of(c); if (!p || !(p->flags & 1) || (p->flags & 8) || (c[0x70] & 1)) return 0; u32 d = g_step() - g_nb_at[p - g_np]; if (d >= 2) return 0; static u8 *last; static u32 nl; if (c != last && nl < 40) { last = c; nl++; out("  [body] held to the aim: character "); hex((u32)c); out(g_crlf); } return 1; }
 /* ... and his shots: the guns aim at the point the game's camera looks at, and that camera turns toward the aim by at most 2 x the type's turn rate (+0x2D0) x step (0x7083E:
    in half angles, so ~6 rad/s): measured 20-85 degrees behind the aim after a fast swipe, with the body already there. For every player's character with a mouse the camera is at the aim at once. */
 float __cdecl net_camrate(u8 *c) { return net_body(c) ? 1000.0f : *(float *)(*(u8 **)(c + 0xC) + 0x2D0) * 2.0f; }
@@ -159,7 +163,14 @@ void net_send(u32 net, u32 pad, u8 *rec) {
     if (g_nd_last < st) g_nd_last = st; if (g_nd_last < NET_PRE) g_nd_last = NET_PRE;
     while (g_nd_last < st + g_nd) { g_nd_last++; send_rec(net, pad, rec, g_nd_last - st); } }
 __attribute__((naked)) static void send_stub(void) { __asm__ volatile("pushal\n\t pushl 36(%esp)\n\t pushl %ecx\n\t pushl %eax\n\t call _net_send\n\t addl $12, %esp\n\t popal\n\t ret $4"); }
-static void delay_start(u8 *net) { g_nd = net_host(net) ? 8 : 10; g_nd_low = 10; g_nd_last = 0; g_nw_n = g_nw_ms = g_nw_max = g_nw_t = g_nw_start = g_nw_prev = 0; g_nd_t = GetTickCount(); g_nav_min = 99; }
+/* Dec 6 ("big fps drops" with a friend): a PC waits for the OTHERS' inputs, and only their delay helps it. Until v0.121 only a joined PC raised its own delay, when it waited
+   itself; the host waited up to ~200 ms at a time (its picture stood still) and nothing changed. Now a PC that waited (32 ms or more) says so in its records (flag 0x80),
+   and the others each raise their own delay by 2 steps, at most every 2 s, up to 20 (333 ms; the turn of the view and the body is not delayed, the picture leads it).
+   Back down by 2 after a minute in which nobody waited for this PC. */
+static u32 g_nw_big, g_pw_t;
+static u32 net_waiting(void) { u32 now = GetTickCount(); return (g_nw_big && now - g_nw_big < 1500) || (g_nw_start && now - g_nw_start >= 32) ? 0x80 : 0; }
+void net_peer_wait(void) { u32 now = GetTickCount(); g_pw_t = now; if (g_nd < 20 && now - g_nd_t > 2000) { g_nd += 2; g_nd_t = now; out("  [sync] another PC waited for this one's inputs: they now go "); dec(g_nd); out(" steps ahead\r\n"); } }
+static void delay_start(u8 *net) { g_nd = net_host(net) ? 8 : 10; g_nd_low = 10; g_nd_last = 0; g_nw_n = g_nw_ms = g_nw_max = g_nw_t = g_nw_start = g_nw_prev = 0; g_nw_big = g_pw_t = 0; g_nd_t = GetTickCount(); g_nav_min = 99; }
 u32 steps_to_run(u8 *net, u32 want, u32 n) {   /* after the game's own choice (0x1EC680): n of the `want` steps that are due */
     if (*(u32 *)(net + 0x1C) != 5 || (s32)want <= 0) return n;
     u32 av; { u32 b = (u32)net; __asm__ volatile("movl $0x1EC790, %%eax\n\t call *%%eax" : "=a"(av), "+b"(b) : : "ecx", "edx", "memory", "cc"); }
@@ -167,9 +178,9 @@ u32 steps_to_run(u8 *net, u32 want, u32 n) {   /* after the game's own choice (0
     if (!host && n == want + 1 && av <= want + 4) n = want;   /* the game ran faster as soon as two inputs were waiting: keep them, they cover the next delay */
     if (!n) { if (!g_nw_start) g_nw_start = now; return n; }
     if (g_nw_start) { u32 w = now - g_nw_start; g_nw_start = 0; if (w >= 16 && g_step() > 60) { g_nw_n++; g_nw_ms += w; if (w > g_nw_max) g_nw_max = w;
-            if (!host) { if (g_nw_prev && now - g_nw_prev < 10000 && now - g_nd_t > 1000 && g_nd < 16) { g_nd += 2; g_nd_t = now; g_nd_low = g_nd; out("  [sync] waited twice in 10 s: inputs now go "); dec(g_nd); out(" steps ahead\r\n"); g_nw_prev = 0; } else g_nw_prev = now; }
+            if (w >= 32) g_nw_big = now;   /* (GetTickCount counts in 16 ms: a shorter one may be under a millisecond) */
             g_nw_t = now; } }
-    if (!host && g_nd > 10 && now - g_nd_t > 60000 && now - g_nw_t > 60000) { g_nd -= 2; g_nd_t = now; out("  [sync] a minute without waiting: inputs now go "); dec(g_nd); out(" steps ahead\r\n"); }
+    { u32 base = host ? 8 : 10; if (g_nd > base && now - g_nd_t > 60000 && now - g_pw_t > 60000) { g_nd -= 2; g_nd_t = now; out("  [sync] a minute without the others waiting: inputs now go "); dec(g_nd); out(" steps ahead\r\n"); } }
     return n; }
 __attribute__((naked)) static void steps_stub(void) { __asm__ volatile(   /* in: eax = net, [esp+4] = steps due (removed by the callee); out: eax */
     "pushl %ebx\n\t pushl %eax\n\t movl 12(%esp), %ebx\n\t pushl %ebx\n\t movl $0x1EC680, %ecx\n\t call *%ecx\n\t"
@@ -381,12 +392,12 @@ static u8 *held_gun(u8 *c) {   /* the gun in his hands: one of his weapons that 
 /* The player's skeletons (Dec 4; objects-common.xmb): every character has its own. The left hand (+0x3F8) is part 56 of Tex, 28 of Brutus, 51 of Flint, 55 of Hawk; until v0.118
    only Tex's was accepted here, so the others' bodies and guns stayed behind the picture's aim by the delay of the inputs. Pelvis 1 and spine 5 are the same in all.
    The number of the left hand, or -1 if these are not the bones of the character. */
-int own_bones(u8 *c, u8 *bones) {
-    if (!readable(c + 0x3F8, 4) || !readable(bones, 76)) return -1; u32 d = *(u32 *)(c + 0x3F8) - *(u32 *)(bones + 4);
-    if ((d & 0x7F) || d >= PIC_N * 0x80 || d < 5 * 0x80 || !readable(bones + (d >> 7) * 72, 72) || *(u32 *)(bones + (d >> 7) * 72 + 4) != *(u32 *)(c + 0x3F8)) return -1; return (int)(d >> 7); }
+int own_bones(u8 *c, u8 *bones) {   /* (v0.119/v0.120 took the parts as lying 0x80 apart: true in the first chapter only, so the turn was gone after a load) */
+    static const u8 H[4] = {56, 28, 51, 55}, N[4] = {90, 54, 90, 94}; if (!bones || !readable(c + 0x3F8, 8)) return -1; u32 l = *(u32 *)(c + 0x3F8), r = *(u32 *)(c + 0x3FC); if (l < 0x10000) return -1;
+    for (int k = 0; k < 4; k++) if (readable(bones, 8 + N[k] * 72) && *(u32 *)(bones + H[k] * 72 + 4) == l && *(u32 *)(bones + (H[k] + 1) * 72 + 4) == r) return H[k]; return -1; }
 static u32 low_body(int hand) { return hand == 56 ? 0x57BDFu : hand == 28 ? 0x1B6DFu : hand == 51 ? 0x56DFu : hand == 55 ? 0x15BDFu : 0; }   /* legs and hips, a bit for each part; everything else is the upper body */
 void pic_body(u8 *bones) {   /* the player's own body and guns face the aim, in the picture only */
-    u8 *c = (u8 *)g_player_char; extern u8 *g_pbones, *g_pweapons[4]; if (!c || c != g_pic_c || !g_pic_on || (c[0x70] & 1) || *(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) return;
+    u8 *c = (u8 *)g_player_char; extern u8 *g_pbones, *g_pweapons[4]; if (!c || c != g_pic_c || !g_pic_on || (c[0x70] & 1) || (net_flags(c) & 8) || *(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) return;
     int hand = bones ? own_bones(c, bones) : -1, nb = 0; if (hand < 0) return; u32 low = low_body(hand), b0 = *(u32 *)(bones + 4);
     nb = hand == 56 ? 90 : hand == 28 ? 54 : hand == 51 ? 90 : hand == 55 ? 94 : 0; if (!nb || !readable(bones, 8 + nb * 72)) return; (void)b0;   /* (the parts are not all one after another in memory: v0.119 counted 11 of Tex's 90, the rest stayed behind) */
     { static int lh; if (hand != lh) { lh = hand; out("  [body] picture: skeleton with left hand "); dec(hand); out(", parts "); dec(nb);  out(g_crlf); } }
