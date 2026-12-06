@@ -87,7 +87,7 @@ GL_FN(void, glUseProgram, (GLuint)) GL_FN(GLint, glGetUniformLocation, (GLuint, 
 GL_FN(void, glUniform4iv, (GLint, GLsizei, const GLint *)) GL_FN(void, glUniform2iv, (GLint, GLsizei, const GLint *)) GL_FN(void, glUniform4f, (GLint, f32, f32, f32, f32)) GL_FN(void, glUniform2f, (GLint, f32, f32))
 GL_FN(void, glDeleteProgram, (GLuint)) GL_FN(void, glVertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void *)) GL_FN(void, glEnableVertexAttribArray, (GLuint)) GL_FN(void, glBindAttribLocation, (GLuint, GLuint, const GLchar *))
 GL_FN(void, glBlendEquation, (GLenum)) GL_FN(void, glBlendColor, (f32, f32, f32, f32)) GL_FN(void, glActiveTexture, (GLenum)) GL_FN(void, glGenVertexArrays, (GLsizei, GLuint *)) GL_FN(void, glBindVertexArray, (GLuint))
-GL_FN(void, glBindFragDataLocation, (GLuint, GLuint, const GLchar *)) GL_FN(void, glGenerateMipmap, (GLenum))
+GL_FN(void, glUniform1f, (GLint, f32)) GL_FN(void, glBindFragDataLocation, (GLuint, GLuint, const GLchar *)) GL_FN(void, glGenerateMipmap, (GLenum))
 
 static void *glp(const char *n) { void *p = wglGetProcAddress(n); return (p == 0 || p == (void *)1 || p == (void *)2 || p == (void *)3 || p == (void *)-1) ? 0 : p; }
 
@@ -1939,6 +1939,42 @@ int gl_ms_mouse(u32 m, u32 wp, s32 cx, s32 cy) {   /* a mouse message while the 
 static f32 ms_sqrt(f32 v) { __asm__ volatile("sqrtss %0, %0" : "+x"(v)); return v; }
 static void ms_blend(f32 *d, f32 r, f32 g, f32 b, f32 a) {   /* straight-alpha "over" on one pixel (0..1) */
     if (a <= 0) return; if (a > 1) a = 1; f32 oa = a + d[3] * (1 - a); f32 k = d[3] * (1 - a); d[0] = (r * a + d[0] * k) / oa; d[1] = (g * a + d[1] * k) / oa; d[2] = (b * a + d[2] * k) / oa; d[3] = oa; }
+/* ---- the zoom hint (Dec 6, user): "Press <key> to zoom" when Flint gets a scoped gun (input.c zoom_hint: RING pad[112] = start tick | 1,
+   pad[113] = the key's virtual-key code). Shown 3.5 s at the lower middle, faded in and out; drawn with GDI at the window's resolution. */
+IMP u32 WINAPI MapVirtualKeyA(u32, u32); IMP int WINAPI GetKeyNameTextA(s32, char *, int);
+static void hint_draw(s32 cw, s32 ch) {
+    u32 t0 = g_r->pad[112]; if (!t0) return; u32 now = GetTickCount(); s32 age = (s32)(now - t0); if (age < 0 || age >= 3500) return;
+    static GLuint prog, tex; static GLint u_r, u_t, u_a; static u32 built_t; static s32 built_h, TW, TH; static void *dc, *bm, *font; static u32 *bits;
+    if (!prog) {
+        GLuint vs = compile(0x8B31, "#version 130\nuniform vec4 r; out vec2 uv;\nvoid main() { vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); uv = vec2(q.x, 1.0 - q.y); gl_Position = vec4(mix(r.xy, r.zw, q), 0.0, 1.0); }\n");
+        GLuint fs = compile(0x8B30, "#version 130\nuniform sampler2D t; uniform float a; in vec2 uv; out vec4 o;\nvoid main() { vec4 c = texture(t, uv); o = vec4(c.rgb, c.a * a); }\n");
+        if (!vs || !fs) { prog = 0xFFFFFFFF; return; }
+        prog = glCreateProgram(); glAttachShader(prog, vs); glAttachShader(prog, fs); glBindFragDataLocation(prog, 0, "o"); glLinkProgram(prog);
+        u_r = glGetUniformLocation(prog, "r"); u_t = glGetUniformLocation(prog, "t"); u_a = glGetUniformLocation(prog, "a"); }
+    if (prog == 0xFFFFFFFF) return;
+    if (built_t != t0 || built_h != ch) { built_t = t0; built_h = ch;
+        char nm[40] = {0}; u32 vk = g_r->pad[113] & 0xFF;
+        const char *mn = vk == 1 ? "LEFT MOUSE" : vk == 2 ? "RIGHT MOUSE" : vk == 4 ? "MIDDLE MOUSE" : vk == 5 ? "MOUSE 4" : vk == 6 ? "MOUSE 5" : 0;
+        if (mn) { int i = 0; while (mn[i] && i < 39) { nm[i] = mn[i]; i++; } }
+        else { u32 sc = MapVirtualKeyA(vk, 0); s32 ext = (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E ? 1 << 24 : 0;
+            if (!sc || GetKeyNameTextA((s32)(sc << 16) | ext, nm, 39) <= 0) { nm[0] = 'K'; nm[1] = 'E'; nm[2] = 'Y'; nm[3] = ' '; u32 v = vk, n = 4; char d[4]; int k = 0; do { d[k++] = (char)('0' + v % 10); v /= 10; } while (v && k < 3); while (k) nm[n++] = d[--k]; nm[n] = 0; } }
+        for (int i = 0; nm[i]; i++) if (nm[i] >= 'a' && nm[i] <= 'z') nm[i] -= 32;
+        char txt[80]; int L = 0; const char *p1 = "Press ", *p2 = " to zoom"; for (int i = 0; p1[i]; i++) txt[L++] = p1[i]; for (int i = 0; nm[i] && L < 60; i++) txt[L++] = nm[i]; for (int i = 0; p2[i]; i++) txt[L++] = p2[i]; txt[L] = 0;
+        s32 fh = ch / 24; if (fh < 14) fh = 14;
+        if (!dc) dc = CreateCompatibleDC(0); if (font) DeleteObject(font); font = CreateFontA(-fh, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED */, 0, "Arial"); SelectObject(dc, font);
+        s32 sz[2] = {0, 0}; GetTextExtentPoint32A(dc, txt, L, sz); TW = sz[0] + fh * 2; TH = sz[1] + fh;
+        if (bm) DeleteObject(bm); PF_BMIH bi = {sizeof bi, TW, -TH, 1, 32, 0, 0, 0, 0, 0, 0}; bits = 0; bm = CreateDIBSection(dc, &bi, 0, (void **)&bits, 0, 0); if (!bm || !bits) return;
+        SelectObject(dc, bm); for (s32 i = 0; i < TW * TH; i++) bits[i] = 0; SetBkMode(dc, 1); SetTextColor(dc, 0x00FFFFFF); TextOutA(dc, fh, fh / 2, txt, L);
+        for (s32 i = 0; i < TW * TH; i++) { u32 c = bits[i] & 0xFF; u32 v = 24 + (255 - 24) * c / 255, al = 150 + (255 - 150) * c / 255; bits[i] = al << 24 | v << 16 | v << 8 | v; }   /* white on a dark box */
+        if (!tex) { glGenTextures(1, &tex); glBindTexture(0x0DE1, tex); glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F); }
+        glBindTexture(0x0DE1, tex); glTexImage2D(0x0DE1, 0, 0x8058, TW, TH, 0, 0x80E1 /* BGRA */, 0x1401, bits); }
+    if (!tex || TW <= 0) return;
+    f32 a = age < 200 ? age / 200.0f : age > 3000 ? (3500 - age) / 500.0f : 1.0f;
+    f32 x0 = (cw - TW) * 0.5f, x1 = x0 + TW, yc = TH * 0.5f + ch * 0.04f, y0 = yc - TH * 0.5f, y1 = y0 + TH;
+    glViewport(0, 0, cw, ch); glUseProgram(prog); glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303);
+    glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex); glUniform1i(u_t, 0); glUniform1f(u_a, a);
+    glUniform4f(u_r, x0 / cw * 2.0f - 1.0f, y0 / ch * 2.0f - 1.0f, x1 / cw * 2.0f - 1.0f, y1 / ch * 2.0f - 1.0f);
+    glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; }
 static void ms_draw(s32 cw, s32 ch) {   /* (inside present_tex, default framebuffer bound) */
     static GLuint prog, tex; static GLint u_r, u_t; static u32 sig; static s32 W, H; static u32 *bits; static u8 *px; static void *dc, *bm, *font;
     if (!gl_ms_open() || g_scr[2] <= 0 || g_scr[3] <= 0) return;
@@ -2054,6 +2090,18 @@ static void present_tex(GLuint tex, u32 w, u32 h) {
     glBindVertexArray(g_pvao); glDrawArrays(4, 0, 3); glBindVertexArray(g_vao); g_curp = 0;
     perf_draw(cw, ch);
     if (!g_present_movie) ms_draw(cw, ch);   /* Dec 2: the mouse sensitivity sliders */
+    if (!g_present_movie) hint_draw(cw, ch);   /* Dec 6: the zoom hint */
+    if (!g_present_movie && g_r->pad[58] && (s32)(now - g_r->pad[58]) >= 0 && (s32)(now - g_r->pad[58]) < 300) {   /* Dec 6: Flint's special (single player) hides the reticle behind the lock box;
+            our own ring at the reticle (320, 192), its radius the shots' spread (pad[54]: 0.8 aiming .. 1.25 hip) */
+        static GLuint cp_; static GLint c_r, c_a;
+        if (!cp_) { GLuint vs = compile(0x8B31, "#version 130\nuniform vec4 r; out vec2 uv;\nvoid main() { vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); uv = q * 2.0 - 1.0; gl_Position = vec4(mix(r.xy, r.zw, q), 0.0, 1.0); }\n");
+            GLuint fs = compile(0x8B30, "#version 130\nuniform vec4 a; in vec2 uv; out vec4 o;\nvoid main() { float d = length(uv) * a.y; float ring = 1.0 - smoothstep(0.6, 1.3, abs(d - a.x)); float dot_ = 1.0 - smoothstep(0.8, 1.6, d); float k = max(ring, dot_); float sh = 1.0 - smoothstep(1.2, 2.4, abs(d - a.x)); o = vec4(vec3(k), max(k, sh * 0.6) * a.z); }\n");
+            if (vs && fs) { cp_ = glCreateProgram(); glAttachShader(cp_, vs); glAttachShader(cp_, fs); glBindFragDataLocation(cp_, 0, "o"); glLinkProgram(cp_); c_r = glGetUniformLocation(cp_, "r"); c_a = glGetUniformLocation(cp_, "a"); } }
+        if (cp_) { f32 sc = g_r->pad[54] ? g_r->pad[54] / 1000.0f : 1.25f, hip = (sc - 0.8f) / 0.45f; if (hip < 0) hip = 0; if (hip > 1) hip = 1;
+            f32 k = dh / 480.0f, R = (18.0f * hip + 1.2f * (1.0f - hip)) * k; if (R < 4.0f * k) R = 4.0f * k; f32 half = R + 4.0f * k, px = dx + dw * 0.5f, py = dy + dh * (1.0f - 192.0f / 480.0f);
+            glViewport(0, 0, cw, ch); glUseProgram(cp_); glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303);
+            glUniform4f(c_a, R, half, 0.9f, 0); glUniform4f(c_r, (px - half) / cw * 2.0f - 1.0f, (py - half) / ch * 2.0f - 1.0f, (px + half) / cw * 2.0f - 1.0f, (py + half) / ch * 2.0f - 1.0f);
+            glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; } }
     if (!g_present_movie) {   /* Milestone 101: the hit marker - hitmarker_img.raw (96x96 RGBA) over the reticle for 250 ms after a hit (pad[56]) */
         static GLuint hp, ht; static GLint h_r, h_a, h_t; static u32 hstate;
         u32 hit = g_r->pad[56]; s32 age = (s32)(now - hit);
@@ -2560,7 +2608,7 @@ int gl_init(void *wnd) {
     LOAD(glDeleteBuffers) LOAD(glGetBufferSubData) LOAD(glGenBuffers) LOAD(glBindBuffer) LOAD(glBufferData) LOAD(glGenFramebuffers) LOAD(glBindFramebuffer) LOAD(glFramebufferTexture2D) LOAD(glFramebufferRenderbuffer)
     LOAD(glGenRenderbuffers) LOAD(glBindRenderbuffer) LOAD(glRenderbufferStorage) LOAD(glCheckFramebufferStatus) LOAD(glBlitFramebuffer) LOAD(glCreateShader) LOAD(glShaderSource)
     LOAD(glCompileShader) LOAD(glGetShaderiv) LOAD(glGetShaderInfoLog) LOAD(glCreateProgram) LOAD(glAttachShader) LOAD(glLinkProgram) LOAD(glGetProgramiv) LOAD(glGetProgramInfoLog)
-    LOAD(glUseProgram) LOAD(glDeleteProgram) LOAD(glGetUniformLocation) LOAD(glUniform1i) LOAD(glUniform4fv) LOAD(glUniform4iv) LOAD(glUniform2iv) LOAD(glUniform4f) LOAD(glVertexAttribPointer)
+    LOAD(glUseProgram) LOAD(glDeleteProgram) LOAD(glGetUniformLocation) LOAD(glUniform1i) LOAD(glUniform4fv) LOAD(glUniform4iv) LOAD(glUniform2iv) LOAD(glUniform4f) LOAD(glUniform1f) LOAD(glVertexAttribPointer)
     LOAD(glEnableVertexAttribArray) LOAD(glBindAttribLocation) LOAD(glBlendEquation) LOAD(glBlendColor) LOAD(glActiveTexture) LOAD(glGenVertexArrays) LOAD(glBindVertexArray) LOAD(glBindFragDataLocation) LOAD(glGenerateMipmap) LOAD(glGenQueries) LOAD(glBeginQuery) LOAD(glEndQuery) LOAD(glGetQueryObjectuiv)
     GLuint vs = compile(0x8B31, g_vs), fs = compile(0x8B30, g_fs);
     if (!vs || !fs) { g_r->gl_failed = 1; return 0; }

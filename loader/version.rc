@@ -15,8 +15,8 @@
 #endif
 
 1 VERSIONINFO
-FILEVERSION 0,121,0,0
-PRODUCTVERSION 0,121,0,0
+FILEVERSION 0,122,0,0
+PRODUCTVERSION 0,122,0,0
 FILEFLAGSMASK 0x3F
 FILEFLAGS 0
 FILEOS 0x40004
@@ -33,11 +33,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Brute Force PC recomp project"
       VALUE "FileDescription", BF_DESC
-      VALUE "FileVersion", "0.121.0.0"
+      VALUE "FileVersion", "0.122.0.0"
       VALUE "InternalName", BF_NAME
       VALUE "OriginalFilename", BF_NAME
       VALUE "ProductName", "Brute Force PC recomp"
-      VALUE "ProductVersion", "0.121"
+      VALUE "ProductVersion", "0.122"
       VALUE "Comments", "Open-source PC loader; runs the player's own copy of the game. github.com/zackattackly/brute-force-recomp"
     END
   END

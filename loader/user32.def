@@ -33,3 +33,5 @@ GetMonitorInfoA@8
 GetWindowRect@8
 CreateIconIndirect@4
 SetCursor@4
+MapVirtualKeyA@8
+GetKeyNameTextA@12

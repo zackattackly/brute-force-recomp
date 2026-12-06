@@ -30,6 +30,7 @@ static u32 g_fill_st; static u16 tr_hash(u32 step); static void tr_peer(u32 n, u
 /* the mouse at once: every record of ours has a number (flags, bits 8-15); what the mouse did up to it is kept here, so that the picture can be turned by
    all that is sent but not yet played (draw_turn) */
 static float g_mp_yaw, g_mp_y[256], g_mp_p[256]; static u32 g_mp_seq, g_mp_cur, g_mp_on;
+static float g_nrt[3]; static u32 g_nrt_t;   /* Dec 6: the world point under the shoulder reticle (pic_begin), for the zoom-in lift */
 static float g_cv_y, g_cv_p, g_cv_gy, g_cv_gp; /* the aim's correction, sent so far and wanted (pic_begin) */
 static float net_k(void) { float k = (float)g_sens[scoped() ? 2 : g_aiming ? 1 : 0] * 0.00006f; extern u32 g_sprint_pct; if (g_sprinting && g_sprint_pct) k *= (float)g_sprint_pct * 0.01f; return k; }
 /* ---- difficulty (the cause of the sixth match's difference) ---- Easy -4, Normal 0, Hard 4, read from this PC's own campaign with 0x7C720. Characters take
@@ -74,6 +75,16 @@ void net_fill(u32 pad, u8 *rec) {   /* this PC's record for step + 3, just befor
         if (c && lock_mode()) { f |= 8; g_cv_gy = g_cv_gp = 0; }   /* the special's lock turns her too: the pitch is sent as a change, not as a value */
         { g_net_pend += (float)(dx * g_yaw_sign) * k; if (g_net_pend > 3.0f) g_net_pend = 3.0f; if (g_net_pend < -3.0f) g_net_pend = -3.0f;
             if (!(f & 8)) g_view_pitch += (float)(-dy * g_pitch_sign) * k; if (g_view_pitch > 1.047f) g_view_pitch = 1.047f; if (g_view_pitch < -1.047f) g_view_pitch = -1.047f; }
+        {   /* Dec 6: zooming in lifts the view onto where the shoulder reticle was (it sits 50 px above the centre), as offline (mouse_apply); zooming out lowers it back.
+               In the pitch sent, so every PC aims there. (The scope came in low online.) */
+            extern float g_hip_p11; static int wz; static float lt, la; static u32 zt; u32 nw = GetTickCount(); int z; if (scoped()) { z = 1; zt = nw; } else z = wz && nw - zt < 150;
+            if (z && !wz && g_hip_p11 > 0.1f) { float t = (50.0f / 240.0f) / g_hip_p11; lt = t - t * t * t / 3.0f;
+                if (g_nrt_t && nw - g_nrt_t < 1000 && c) { float P_[3], R_[3], F_[3], E[3], D[3]; char_basis(c, P_, R_, F_);   /* as offline: from the scope's eye onto the point that was under the reticle */
+                    for (int q = 0; q < 3; q++) { E[q] = P_[q] + R_[q] * g_sc_off[0] + (q == 1 ? g_sc_off[1] : 0.0f) + F_[q] * g_sc_off[2]; D[q] = g_nrt[q] - E[q]; } float h = sqrt_(D[0] * D[0] + D[2] * D[2]);
+                    if (h > 1.0f) lt = atan2_ext(D[1], h) - (g_view_pitch - la); }
+                if (lt > 0.4f) lt = 0.4f; if (lt < -0.4f) lt = -0.4f; static u32 nl; if (nl++ < 20) { out("  [zoom] online in: pitch lift mrad "); fo(lt); out(g_crlf); } }
+            if (!z && wz) lt = 0; wz = z;
+            if (!(f & 8)) { float dl = (lt - la) * 0.25f; la += dl; g_view_pitch += dl; if (g_view_pitch > 1.047f) g_view_pitch = 1.047f; if (g_view_pitch < -1.047f) g_view_pitch = -1.047f; } }
         float st = g_net_pend; if (st > 1.5f) st = 1.5f; if (st < -1.5f) st = -1.5f; float cd = g_cv_gy - g_cv_y, ce = g_cv_gp - g_cv_p; if (cd > 0.03f) cd = 0.03f; if (cd < -0.03f) cd = -0.03f; if (ce > 0.03f) ce = 0.03f; if (ce < -0.03f) ce = -0.03f; g_cv_y += cd; g_cv_p += ce;
         s32 y = (s32)((st + cd) * 20000.0f); g_net_pend -= (float)y / 20000.0f - cd;   /* the rest waits for the next step */
         *(s16 *)(rec + 0xA) = (s16)y; { float sp = g_view_pitch + g_cv_p; if (sp > 1.047f) sp = 1.047f; if (sp < -1.047f) sp = -1.047f; if (f & 8) { s32 q = (s32)(((float)(-dy * g_pitch_sign) * k + ce) * 20000.0f); if (q > 20000) q = 20000; if (q < -20000) q = -20000; *(s16 *)(rec + 0xC) = (s16)q; g_net_cum += (float)q / 20000.0f;
@@ -93,10 +104,15 @@ void net_rec(u8 *dev, u8 *rec) {   /* every PC, every player: the record of the 
    degrees behind in a turn, more at the start of one. Every player's character with a mouse now has its body at the aim, as offline (body_target): part of the
    step, only from the record and the character, so the same on every PC. (atan2_ext is our own polynomial.) */
 static u32 g_nb_at[9];   /* the step a player's character was last handled in */
-int net_body(u8 *c) { NetP *p = net_of(c); if (!p || !(p->flags & 1) || (p->flags & 8) || (c[0x70] & 1)) return 0; u32 d = g_step() - g_nb_at[p - g_np]; if (d >= 2) return 0; static u8 *last; static u32 nl; if (c != last && nl < 40) { last = c; nl++; out("  [body] held to the aim: character "); hex((u32)c); out(g_crlf); } return 1; }
+int is_flint(u8 *c);
+int net_body(u8 *c) { NetP *p = net_of(c); if (!p || is_flint(c) || !(p->flags & 1) || (p->flags & 8) || (c[0x70] & 1)) return 0; u32 d = g_step() - g_nb_at[p - g_np]; if (d >= 2) return 0; static u8 *last; static u32 nl; if (c != last && nl < 40) { last = c; nl++; out("  [body] held to the aim: character "); hex((u32)c); out(g_crlf); } return 1; }
 /* ... and his shots: the guns aim at the point the game's camera looks at, and that camera turns toward the aim by at most 2 x the type's turn rate (+0x2D0) x step (0x7083E:
    in half angles, so ~6 rad/s): measured 20-85 degrees behind the aim after a fast swipe, with the body already there. For every player's character with a mouse the camera is at the aim at once. */
-float __cdecl net_camrate(u8 *c) { return net_body(c) ? 1000.0f : *(float *)(*(u8 **)(c + 0xC) + 0x2D0) * 2.0f; }
+int flint_gamecam(void);
+float __cdecl net_camrate(u8 *c) { extern u32 g_mouse_on; if (!g_online && c == (u8 *)g_player_char && g_mouse_on && g_sl_game && !is_flint(c) && fattr_cached("nospecialturn.txt") == 0xFFFFFFFF) return 1000.0f;   /* Dec 6: her special on the game camera with the turning lock (it jerked before the lock_mode flicker fix; on again for a test); nospecialturn.txt = off */ if (!g_online && c == (u8 *)g_player_char && g_mouse_on && flint_gamecam() && !is_flint(c) && !lock_mode()) return 1000.0f;   /* Dec 6: Flint offline on the game's camera with the turning lock (flintturn.txt): the camera at the aim at once, as online */
+    if (g_online) { NetP *p = net_of(c); u8 *ty = readable(c + 0xC, 4) ? *(u8 **)(c + 0xC) : 0;   /* Dec 6: online, Flint's special with the turning lock: from the records alone (every PC the same) */
+        if (p && (p->flags & 8) && (p->flags & 1) && ty && readable(ty + 0x324, 4) && *(u32 *)(ty + 0x324) == 2 && g_step() - g_nb_at[p - g_np] < 2) return 1000.0f; }
+    return net_body(c) ? 1000.0f : *(float *)(*(u8 **)(c + 0xC) + 0x2D0) * 2.0f; }
 __attribute__((naked)) static void camrate_stub(void) { __asm__ volatile("pushl %eax\n\t call _net_camrate\n\t popl %eax\n\t movl 0xc(%eax), %ecx\n\t ret"); }
 void net_apply(u8 *pl, u8 *c) {   /* in CharacterType_HandlePlayerInput: only the record, the character and the fixed step length are used */
     if ((u32)pl < 0x10000) return; u32 n = *(u32 *)(pl + 0x18); if (n < 1 || n > 8) return; NetP *p = &g_np[n];
@@ -397,7 +413,7 @@ int own_bones(u8 *c, u8 *bones) {   /* (v0.119/v0.120 took the parts as lying 0x
     for (int k = 0; k < 4; k++) if (readable(bones, 8 + N[k] * 72) && *(u32 *)(bones + H[k] * 72 + 4) == l && *(u32 *)(bones + (H[k] + 1) * 72 + 4) == r) return H[k]; return -1; }
 static u32 low_body(int hand) { return hand == 56 ? 0x57BDFu : hand == 28 ? 0x1B6DFu : hand == 51 ? 0x56DFu : hand == 55 ? 0x15BDFu : 0; }   /* legs and hips, a bit for each part; everything else is the upper body */
 void pic_body(u8 *bones) {   /* the player's own body and guns face the aim, in the picture only */
-    u8 *c = (u8 *)g_player_char; extern u8 *g_pbones, *g_pweapons[4]; if (!c || c != g_pic_c || !g_pic_on || (c[0x70] & 1) || (net_flags(c) & 8) || *(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) return;
+    u8 *c = (u8 *)g_player_char; extern u8 *g_pbones, *g_pweapons[4]; if (!c || c != g_pic_c || !g_pic_on || (c[0x70] & 1) || (net_flags(c) & 8) || is_flint(c) || *(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) return;
     int hand = bones ? own_bones(c, bones) : -1, nb = 0; if (hand < 0) return; u32 low = low_body(hand), b0 = *(u32 *)(bones + 4);
     nb = hand == 56 ? 90 : hand == 28 ? 54 : hand == 51 ? 90 : hand == 55 ? 94 : 0; if (!nb || !readable(bones, 8 + nb * 72)) return; (void)b0;   /* (the parts are not all one after another in memory: v0.119 counted 11 of Tex's 90, the rest stayed behind) */
     { static int lh; if (hand != lh) { lh = hand; out("  [body] picture: skeleton with left hand "); dec(hand); out(", parts "); dec(nb);  out(g_crlf); } }
@@ -439,8 +455,13 @@ static void shot_tight(const float *T, const float *P, float *v, float R) {
     for (int k = 0; k < 3; k++) { e[k] = v[k] - q[k]; m += e[k] * e[k]; }
     m = sqrt_(m); g = R / (m + R); l = 0; for (int k = 0; k < 3; k++) { v[k] = q[k] + e[k] * g; l += v[k] * v[k]; } l = sqrt_(l); for (int k = 0; k < 3; k++) v[k] /= l;
  }
+int box_point(float *T); extern int g_box_fb;   /* input.c */
 void shot_fix(u8 *w) {
-    if (!g_online) return; u8 *c = (u8 *)weapon_owner((u32)w), *ty = *(u8 **)(w + 0x228); if (!c) return; u32 f = net_flags(c), b = *(u32 *)(w + 0x1FC);
+    if (!g_online) {   /* Dec 6 (user: Flint "missed a lot"): single player, her special with the box on someone: every bullet leaves straight at it. Only ~1 bullet in 10 went
+        through the hit rays the loader steered; this is the gun's own direction for each bullet, just before it fires (as online) */
+        u8 *c = (u8 *)weapon_owner((u32)w); u32 b = *(u32 *)(w + 0x1FC); float T[3]; if (!c || c != (u8 *)g_player_char || b > 3 || !(g_box_fb = 1, box_point(T))) { g_box_fb = 0; return; } g_box_fb = 0;
+        shot_tight(T, (float *)(w + 0x22C + b * 12), (float *)(w + 0x25C + b * 12), 0.000001f); if (w[0x225] & 2) shot_tight(T, (float *)(w + 0x2DC), (float *)(w + 0x2E8), 0.000001f);
+        static u32 n, tl; n++; u32 nw = GetTickCount(); if (nw - tl > 2000) { tl = nw; out("  [boxshot] bullets aimed at the boxed enemy: "); dec(n); out("\r\n"); } return; } u8 *c = (u8 *)weapon_owner((u32)w), *ty = *(u8 **)(w + 0x228); if (!c) return; u32 f = net_flags(c), b = *(u32 *)(w + 0x1FC);
     if ((f & 9) != 1 || b > 3 || !(w[0x224] & 1) || ty[0x170] || (*(s32 *)(ty + 0xDC) > 1 && *(float *)(ty + 0xD8) == 0.0f)) return;
     float R = (f & 4) || *(u32 *)(c + 0x7A8) ? 0.0025f : 0.03f; shot_tight((float *)(w + 0x1EC), (float *)(w + 0x22C + b * 12), (float *)(w + 0x25C + b * 12), R);
     if (w[0x225] & 2) shot_tight((float *)(w + 0x1EC), (float *)(w + 0x2DC), (float *)(w + 0x2E8), R); }
@@ -465,10 +486,18 @@ static int __thiscall char_vis(u8 *c, u8 *cm) {
     int v = g_vis0(c, cm); if (v || !g_pic_on || c != g_pic_c || cm != g_pic_cm || *(u32 *)(c + 0x7A8)) return v;
     static u32 n, tl; n++; u32 now = GetTickCount(); if (now - tl > 1000) { tl = now; out("  [vis] the player's character shown although the game's camera leaves it out: "); dec(n); out(" times; zoomed "); dec(cm[0x4C] & 1); out(", near "); dec(*(float *)(cm + 0x194) < 0.15f); out(g_crlf); }
     return 1; }
+static int g_sf_on; static float g_sf_v;   /* Dec 6: her special on the game's camera: the camera faded her body (flicker); kept whole while drawn */
 static void pic_begin(u8 *cm, float *n) {
     extern u32 g_mouse_on, g_eye_swap; extern float g_eye_follow[3], g_eye_follow_prev[3]; extern u8 *g_pbones; void cam_build(u8 *); u8 *cam_block(u8 *); int blk_has_rot(u8 *);
     u8 *c = (u8 *)g_player_char; if (!g_mouse_on || !net_of(c) || *(u8 **)(cm + 0x148) != c || fattr_cached("nolead.txt") != 0xFFFFFFFF) return;
     u8 *blk = cam_block(cm); if (!blk_has_rot(blk)) return;
+    if (spec_gamecam()) {   /* Dec 6 (user): her special online too: the game's camera in the picture (it aims her shots), slid in from ours and back out, as offline */
+        if (!g_sl_game) { g_sl_game = 1; g_sl_t = GetTickCount() | 1; }
+        float r[3], u[3], b[3], e[3]; for (int i = 0; i < 3; i++) { r[i] = n[i]; u[i] = n[3 + i]; b[i] = n[6 + i]; e[i] = -(n[i] * n[9] + n[3 + i] * n[10] + n[6 + i] * n[11]); }
+        if (GetTickCount() - g_sl_t < 350) { g_dr_node = n; for (int i = 0; i < 12; i++) g_dr_save[i] = n[i]; cam_slide(r, u, b, e); for (int i = 0; i < 3; i++) { n[i] = r[i]; n[3 + i] = u[i]; n[6 + i] = b[i]; }
+            n[9] = -(r[0] * e[0] + r[1] * e[1] + r[2] * e[2]); n[10] = -(u[0] * e[0] + u[1] * e[1] + u[2] * e[2]); n[11] = -(b[0] * e[0] + b[1] * e[1] + b[2] * e[2]); }
+        else cam_slide_save(r, u, b, e);
+        if (readable(c + 0x72C, 4)) { g_sf_on = 1; g_sf_v = *(float *)(c + 0x72C); *(float *)(c + 0x72C) = 1.0f; } return; }
     int view_mouse(s32 *, s32 *); s32 mx, my; float k = net_k(), dy = 0, dp = 0, ty = 0, *x = char_xf(c), ge[3];
     if (g_mp_on && g_net_init && view_mouse(&mx, &my)) { dy = (float)((mx + g_fake_dx - g_net_lx) * g_yaw_sign) * k; dp = (float)(-(my + g_fake_dy - g_net_ly) * g_pitch_sign) * k; }   /* not in a record yet */
     if (g_mp_on && !(c[0x70] & 1) && !*(u32 *)(c + 0x604) && !*(u32 *)(c + 0x638)) { ty = g_mp_yaw - g_cv_y + g_net_pend + dy - g_mp_y[g_mp_cur]; if (!(ty < 6.3f && ty > -6.3f)) ty = 0; }
@@ -483,12 +512,12 @@ static void pic_begin(u8 *cm, float *n) {
     g_pic_c = c; g_pic_cm = cm; g_pic_Xok = 0; g_pic_on = 1; g_pic_t = GetTickCount() | 1; cam_build(cm);
     for (int i = 0; i < 3; i++) { g_eye_follow_prev[i] = g_eye_follow[i]; g_eye_follow[i] = ge[i]; } g_eye_swap = 1;
     {   /* where the aim must point, so that the game's shot (from its own camera) meets the point under our crosshair */
-        float T[3], D = 0, E[3] = {x[9] + (ge[0] - x[9]) * cs + (ge[2] - x[11]) * sn, ge[1], x[11] + (ge[2] - x[11]) * cs - (ge[0] - x[9]) * sn}; int ok = reticle_world(T);
+        float T[3], D = 0, E[3] = {x[9] + (ge[0] - x[9]) * cs + (ge[2] - x[11]) * sn, ge[1], x[11] + (ge[2] - x[11]) * cs - (ge[0] - x[9]) * sn}; int screen_world(float, float *); int ok = scoped() ? 0 : reticle_world(T); if (ok) { for (int i = 0; i < 3; i++) g_nrt[i] = T[i]; g_nrt_t = GetTickCount() | 1; }   /* Dec 6: zoomed, the scope's crosshair line (the depth under it is noisy zoomed, as offline): the point 60 m out below; it used the shoulder reticle's y 190 */
         if (ok) { for (int i = 0; i < 3; i++) D -= (T[i] - g_eye_ours[i]) * g_cb[i]; if (D > 60.0f) ok = 0; else if (D < 5.5f) ok = 2; }
         if (!ok) for (int i = 0; i < 3; i++) T[i] = g_eye_ours[i] - g_cb[i] * 60.0f;
         if (ok != 2) { float a[3], b[3]; for (int i = 0; i < 3; i++) { a[i] = T[i] - E[i]; b[i] = T[i] - g_eye_ours[i]; } float ha = sqrt_(a[0] * a[0] + a[2] * a[2]), hb = sqrt_(b[0] * b[0] + b[2] * b[2]);
             if (ha > 1.0f && hb > 1.0f) { float gy = atan2_ext(a[0], a[2]) - atan2_ext(b[0], b[2]), gp = atan2_ext(a[1], ha) - atan2_ext(b[1], hb); while (gy > 3.14159f) gy -= 6.28318f; while (gy < -3.14159f) gy += 6.28318f;
-                if (gy > 0.15f) gy = 0.15f; if (gy < -0.15f) gy = -0.15f; if (gp > 0.15f) gp = 0.15f; if (gp < -0.15f) gp = -0.15f; if (gy == gy && gp == gp) { g_cv_gy = gy; g_cv_gp = gp; } } } }
+                if (gy > 0.15f) gy = 0.15f; if (gy < -0.15f) gy = -0.15f; if (gp > 0.15f) gp = 0.15f; if (gp < -0.15f) gp = -0.15f; if (gy == gy && gp == gp) { g_cv_gy = gy; g_cv_gp = gp; } if (scoped()) { static u32 nl, tl; u32 nw = GetTickCount(); if (nl < 60 && nw - tl > 500) { tl = nw; nl++; out("  [scopeaim] online correction mrad yaw "); fo(gy); out("pitch "); fo(gp); out("dist mm "); fo(D); out(g_crlf); } } } } }
     pic_body(g_pbones); }
 static void pic_end(void) {
     if (!g_pic_on) return; g_pic_on = 0; *(float *)(g_pic_c + 0x72C) = g_pic_fade; float *A = (float *)(g_pic_c + 0x5BC); for (int i = 0; i < 9; i++) A[i] = g_pic_A[i]; g_view_pitch = g_pic_vp; for (int i = 0; i < 12; i++) g_pic_blk[i] = g_pic_W[i];
@@ -498,11 +527,11 @@ static u32 g_fill, g_fills; static u8 *(__cdecl *g_malloc0)(u32);   /* '7' / '8'
 static u8 *__cdecl malloc_fill(u32 n) { u8 *q = g_malloc0(n); if (q) { u32 v = g_fill == 1 ? 0 : g_fill == 2 ? 0x3F000000u : 0xFFFFFFFFu; for (u32 i = 0; i + 4 <= n; i += 4) *(u32 *)(q + i) = v; g_fills++; } return q; }
 static void stack_fill(void) { if (!g_fill) return; u32 v = g_fill == 1 ? 0 : g_fill == 2 ? 0x3F000000u : 0xFFFFFFFFu, sp; __asm__ volatile("movl %%esp, %0" : "=r"(sp)); for (u32 i = 0x40; i < 8192; i++) *(volatile u32 *)(sp - i * 4) = v; }
 static void heap_shift(void) { if (g_shift >= 7) { g_fill = g_shift - 6; g_shift = 0; g_malloc0 = *(u8 *(__cdecl **)(u32))0x3BC650; *(u32 *)0x3BC650 = (u32)malloc_fill; out("  [fill] on"); out(g_crlf); } static int done; if (done || !g_shift) return; done = 1; u32 x = 12345 + g_shift * 7919u, t = 0; for (u32 i = 0; i < 3000 * g_shift; i++) { x = x * 1103515245u + 12345; u32 z = 8 + (x >> 16) % 700; u8 *q = ((u8 *(__cdecl *)(u32))0x2EA01D)(z); if (q) *q = 1; t += z; } out("  [shift] bytes "); dec(t); out(g_crlf); }
-void draw_before(void) { heap_shift(); g_dr_node = 0; if (!g_online) return; u8 *cm = draw_cam(); if (!cm) return;
+void draw_before(void) { heap_shift(); g_dr_node = 0; if (!g_online) { u8 *c = (u8 *)g_player_char; if (g_sl_game && c && readable(c + 0x72C, 4)) { g_sf_on = 1; g_sf_v = *(float *)(c + 0x72C); *(float *)(c + 0x72C) = 1.0f; } return; } u8 *cm = draw_cam(); if (!cm) return;
     float *n = ((float *(__thiscall *)(void *))(*(u32 **)(cm + 0x48))[0x14 / 4])(cm + 0x48); if ((u32)n < 0x10000 || !readable(n, 48)) return;
     if (!(g_replay && (g_rep_var & 8))) { pic_begin(cm, n); return; }
     if (g_rep_var & 8) { g_dr_node = n; for (int k = 0; k < 12; k++) g_dr_save[k] = n[k]; for (int k = 0; k < 3; k++) { n[k] = -n[k]; n[6 + k] = -n[6 + k]; } n[9] = -n[9]; n[11] = -n[11]; } }
-void draw_after(void) { pic_end(); if (g_dr_node) { for (int k = 0; k < 12; k++) g_dr_node[k] = g_dr_save[k]; g_dr_node = 0; } }
+void draw_after(void) { if (g_sf_on) { g_sf_on = 0; u8 *c = (u8 *)g_player_char; if (c && readable(c + 0x72C, 4)) *(float *)(c + 0x72C) = g_sf_v; } pic_end(); if (g_dr_node) { for (int k = 0; k < 12; k++) g_dr_node[k] = g_dr_save[k]; g_dr_node = 0; } }
 __attribute__((naked)) static void draw_stub(void) { __asm__ volatile("pushal\n\t call _draw_before\n\t popal\n\t movl $0x69340, %edx\n\t call *%edx\n\t pushal\n\t call _draw_after\n\t popal\n\t ret"); }
 static void net_patch(void) {
     squad_patch(); diff_patch(); if (*(u32 *)0x394CBC == 0x21BCC0) { *(void **)&g_fx_draw = (void *)0x21BCC0; *(u32 *)0x394CBC = (u32)fx_draw; } else { out("Effects hook: bytes differ"); out(g_crlf); }

@@ -485,4 +485,23 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   GetTickCount-coarse: a wait counts from 16 ms.) v0.121: a PC that waited 32 ms or more sets flag 0x80 in its records for 1.5 s (`net_waiting`); every other PC then raises its
   own delay by 2 (at most every 2 s, up to 20; `net_peer_wait`), and lowers it by 2 after a minute without. diff_rec now reads only bits 5-6. Changes the records: all need it.
   Also some drops with no waiting at all (86% shown, e.g. after loads): not looked into.
+- v0.121 published. User: Flint misses a lot (single-player, special): all 157 shots had no lock (`locked_now` 0, the mouse moving), and left to the game they went where its aim points, not at our crosshair. v0.122: in the special only locked shots are the game's; the rest take the crosshair re-aim.
+  User: "missing all shots now" (as the old comment there said: crosshair aim in the special made her miss). Back to the game's shots (v0.121); every special shot now logs
+  "[specialaim]" (angle from the crosshair, sideways, locked, mouse moving, target) to see which ones miss.
+  User: in her special the reticle disappears, the lock box instead (single player: the game's lock never caught; measured her shots 2-9 degrees from the screen centre, mostly
+  up/down). So aiming was blind. Now: pad[58] = heartbeat while lock_mode() offline; bfgl.c present_tex draws our ring at (320, 192), radius = the shots' spread (pad[54]). Special shots go
+  to the crosshair with the usual spread, except with the loader's lock on a target and the mouse still (then the old steering at it).
+- Dec 6, Flint's special in single player, after more tests (unpublished, version still 0.122): the ring is gone (user). `is_flint`: Flint keeps the game's own body turn,
+  camera rate and picture (flintturn.txt = ours), online too. User: "aim at whatever the lock-on box is locked on to": `box_target` = the targeting object's (g_rt) +0x5D0.
+  Most of her bullets never reached bray_wrap (10 of many): `shot_fix` now also works offline and sets each bullet's direction (weapon +0x25C + barrel x 12) at `box_point`
+  (its position, chest high, 50 ms lead from +0x710) just before it fires; zt_refresh keeps g_zT on the boxed enemy as long as the box is on it. Then 13 of 17 hit, 4 struck
+  scenery in between: a blocked one moves the next to the next part (`g_box_part`: chest, head part +0x3E8, hips; log "[boxpart]"). Log "[boxshot]" counts the aimed bullets.
+- Dec 6, later (v0.122): on our shoulder camera the game seldom locked in her special (shots missed); on the game's camera every shot hit (user). Now her special uses the
+  game's camera: `spec_gamecam` (on from the first energy drain until 0.2 s after it stops; a 1-2 frame lock_mode drop is ignored; re-arms on a new special), slid in/out over
+  0.35 s (`cam_slide`, g_sl_*), her fade (+0x72C) held at 1 while drawn, the old lock camera off. Online the same in `pic_begin` (picture only). Bug found: `now - (now | 1)`
+  unsigned read as 49 days: use (s32). The camera turning lock is on in the special (net_camrate: online from record flags 8 + 1 and skill 2; offline g_sl_game).
+  Offline the special now uses only the game's lock box (no 45 m loader lock, no nearest-enemy fallback) unless nospecialgamecam.txt. Flint's turning fixes are default
+  (noflintturn.txt = off). Online scope: zoom-in lift onto the point under the shoulder reticle from the scope eye (net_fill, in the sent pitch), and a zoomed player's hit
+  ray steered to that character's facing + aim pitch (bray_wrap, all PCs: changes the steps). Zoom hint: input.c `zoom_hint` (current gun = [char +0x2E8] +0x164, type 0x14,
+  zoom levels [+0x228] +0x16C, from 0x124840) -> RING pad[112] / pad[113] (key of KB_R3) -> bfgl.c `hint_draw` ("Press X to zoom", bottom middle, 3.5 s). nozoomhint.txt = off.
 - nettest.txt = solo missions with the online code, good for testing the picture alone. Delete it before a real match.
