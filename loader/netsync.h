@@ -553,4 +553,9 @@ static void net_patch(void) {
     if (*(u32 *)0x68442 == 25 && *(u32 *)0x6844E == 30 && *(u16 *)0x68E79 == 0x026A && *(u32 *)0x1EE01E == 0x6A0AC083) {
         *(u32 *)0x68442 = *(u32 *)0x6844E = 60; *(u32 *)0x3FFC10 = 60; *(u8 *)0x68E7A = 4; *(u8 *)0x1EE020 = 20; n++; }
     if (!hook_call(0x69321, 0x69340, draw_stub)) out(" (picture hook: bytes differ)"); out("; input delay and 60 steps: "); dec(n); out(" of 4\r\n");
+    /* Dec 9 (v0.127; user: "make the game wait out a few seconds of lost connection instead of kicking the player"): when a match starts (0x1EF613,
+       state 5) the session object [net +0x10] gets +0x30 = 4000 ms: a player silent that long is reported to the game (0x2D2AC1 -> listeners' vfunc 4)
+       and dropped. A Wi-Fi stall of 2-4 s ended two matches on Dec 9. Now 15 s: the match freezes (lockstep waits) and goes on when the data comes. */
+    if (*(u8 *)0x1EF61B == 0xC7 && *(u8 *)0x1EF61D == 0x30 && *(u32 *)0x1EF61E == 4000) { *(u32 *)0x1EF61E = 15000; out("Online: a silent player is dropped after 15 s (was 4 s)\r\n"); }
+    else out("Online: silent-player limit NOT changed (bytes differ)\r\n");
     g_replay = fattr_cached("netreplay.txt") != 0xFFFFFFFF; if (g_replay) { char t[4] = {0}; DWORD w = 0; HANDLE h = CreateFileA("netreplay.txt", 0x80000000, 1, 0, 3, 0x80, 0); if (h != (HANDLE)-1) { ReadFile(h, t, 2, &w, 0); CloseHandle(h); } if (w > 1 && t[1] > '0' && t[1] <= '9') g_shift = (u32)(t[1] - '0'); if (w && t[0] >= '0' && t[0] <= '9') g_rep_var = (u32)(t[0] - '0'); if (w && t[0] >= 'A' && t[0] <= 'F') g_rep_var = (u32)(t[0] - 'A' + 10); out("Replay variant "); dec(g_rep_var); out(" "); g_nettest = 1; hook_call(0x1F0C3F, 0x1F2CF0, off_stub); out("Replay test (netreplay.txt)\r\n"); } }

@@ -532,3 +532,6 @@ ealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
 - v0.126 (Dec 9): the friend's game lost 73 received frames as the mission started (no free receive buffer while loading), waited at step 28
   and left the match. net.c now holds such frames (g_rxq, 256 frames, 5 s, in order) and hands them over on every NIC register access / new
   frame (rx_flush). "[net] frames" line: held N late M. Not yet tested with two PCs.
+- v0.127 (Dec 9): two matches ended after 2-4 s Wi-Fi stalls on the user's side (relay ping 1.9 s). At match start (0x1EF613, state 5) the session object
+  [net +0x10] +0x30 = 4000 ms is the silence after which a player is reported (0x2D2AC1 -> listeners' vfunc 4) and dropped; netsync.h net_patch makes it
+  15000 (log "a silent player is dropped after 15 s"). Reading of the code, not yet confirmed by a stall in a real match. All players need it.
