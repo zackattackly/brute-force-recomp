@@ -2410,7 +2410,7 @@ static void roster_draw(s32 cw, s32 ch) {
     int slot[4], ns = 0; u32 nready = 0, njoined = 0;
     for (int i = 0; i < 8; i++) { u32 f = g_r->ui[32 + i * 8]; if (!(f & 1)) continue; njoined++; if (f & 0x20) nready++; if (ns < 4) slot[ns++] = i; }
     u32 phase = ns < 4 ? GetTickCount() / 450 % 4 : 0;
-    u32 sg = 7 + phase * 977; for (int i = 0; i < 64; i++) sg = sg * 31 + g_r->ui[32 + i];
+    u32 sg = 7 + phase * 977 + g_r->ui[19] * 7919; for (int i = 0; i < 64; i++) sg = sg * 31 + g_r->ui[32 + i];   /* ui[19]: the hero prompt (input.c class_screen) */
     if (!tex) { glGenTextures(1, &tex); sig = 0; }
     glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex);
     if (sg != sig) { sig = sg;
@@ -2432,7 +2432,10 @@ static void roster_draw(s32 cw, s32 ch) {
             int rd = (pw[0] & 0x20) != 0;
             ro_text(dc, fsmall, ink, &ni, tx, y + (s32)(44 * sy), (s32)(11 * sy), rd ? "READY" : "NOT READY", rd ? 0.45f : 1.0f, rd ? 1.0f : 0.76f, rd ? 0.50f : 0.22f); }
         { char f[32]; int q = 0; f[q++] = (char)('0' + nready); const char *a2 = " of "; while (*a2) f[q++] = *a2++; f[q++] = (char)('0' + njoined); a2 = " ready"; while (*a2) f[q++] = *a2++; f[q] = 0;
-          ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(40 * sy), (s32)(11 * sy), f, 0.80f, 0.93f, 1.0f);
+          u32 hp = g_r->ui[19]; int fl = (hp & 0x100) != 0;   /* Dec 9: ready waits for a hero (fl: a ready press was just held back); the prompt takes the count's line */
+          if (!(hp & 3)) ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(40 * sy), (s32)(11 * sy), f, 0.80f, 0.93f, 1.0f);
+          else ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(40 * sy), (s32)(11 * sy), (hp & 3) == 2 ? "Hero taken - press H for another" : "Pick a hero (H) to ready up",
+                              1.0f, fl ? 0.35f : 0.76f, fl ? 0.30f : 0.22f);
           ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(24 * sy), (s32)(11 * sy), "H: hero   C: edit class   Enter: ready", 0.62f, 0.82f, 1.0f); }
         GdiFlush();
         for (s32 i = 0; i < W * H * 4; i++) px[i] = 0;

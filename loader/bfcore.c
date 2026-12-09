@@ -148,6 +148,7 @@ void swap_header(int pe) {   /* pe=1: show Windows the PE header; pe=0: give the
 }
 BOOL __stdcall DllMain(void *h, DWORD r, void *p) { if (r == 1) g_self = h; return 1; }
 
+#include "ticktest.h"
 __declspec(dllexport) void __cdecl BfMain(const char *unused) {
     char path[600], logp[600]; DWORD n; u32 i, len;
     len = GetModuleFileNameA(0, path, 500);
@@ -157,6 +158,7 @@ __declspec(dllexport) void __cdecl BfMain(const char *unused) {
         char prv[600]; memcpy_(prv, path, i); memcpy_(prv + i, "bfloader_prev.log", 18); IMP BOOL WINAPI MoveFileExA(const char *, const char *, DWORD); MoveFileExA(logp, prv, 1); }
     g_log = CreateFileA(logp, GENERIC_WRITE, 1, 0, 2, 0x80, 0);
     out("Brute Force PC loader v44 (Milestone 77)\r\n");
+    { unsigned d = tick_test(g_self); if (d) { out("UPTIME TEST (uptimetest.txt): the clock runs as if Windows had been up "); dec(d); out(" more days\r\n"); } }
     /* Opt out of Windows 11 power throttling (EcoQoS), so the loader keeps its speed and timer resolution when its
        window is not in front (a precaution: the long freezes of Milestone 77 had another cause, see gpu.c's viewer). */
     { IMP BOOL WINAPI SetProcessInformation(HANDLE, u32, void *, u32); u32 pt[3] = {1, 0x1 | 0x4, 0};   /* EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION, both off */

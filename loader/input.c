@@ -653,12 +653,41 @@ static int set_hero(u32 n, int h) {
     r[0] |= 0x10; *(u32 *)(r + 0x98) = (u32)h; r[0] |= 0x08; *(u32 *)(r + 0x14) = hash[h];
     ((void (__thiscall *)(void *, u32))fn)(o, n);
     out("  [loadout] hero set to "); dec((u32)h); out(" for player "); dec(n); out("\r\n"); return 1; }
+/* Dec 9 (user: "make it so we cant ready up until we pick a hero and give us a prompt saying so"; the friend was also Tex beside the host's Tex):
+   a hero counts as taken when a READY player on another console holds it (every record starts as Tex, so an unready one says nothing).
+   Ready (A / Enter / START) in the lobby is held back until CHOOSE HERO was confirmed this lobby visit with a hero nobody ready has. */
+static int hero_taken(int h, u32 me) {
+    for (u32 n = 1; n <= 8; n++) { if (n == me) continue; u8 *r = lobby_rec(n); if (r && (r[0] & 1) && (r[0] & 0x20) && !gt_player_local(n) && *(u32 *)(r + 0x98) == (u32)h) return 1; }
+    return 0; }
+/* The game's own SELECT CHARACTER screen (0xEBAD668D) comes after a joining player readies: it is accepted at once with the hero chosen in
+   the lobby. Its list (child 0x17E9B6BD of menu +0x74..+0x78) holds items whose +0x24 is the hero's name hash; +0x70 = the chosen item (0xF2A30). */
+#define SELCHAR_MENU 0xEBAD668Du
+static void sc_auto(u8 *mo, int h, u16 *pb, u8 *an) {
+    static const u32 hash[4] = {0x0685B609u, 0xF50671E3u, 0x1B6990E7u, 0x03688869u};
+    static u8 *last; static u32 t0; static int logged; u32 now = GetTickCount();
+    if (h < 0 || h > 3 || !readable(mo + 0x74, 8)) return;
+    if (mo != last) { last = mo; t0 = now; logged = 0; }
+    u8 **b = *(u8 ***)(mo + 0x74), **e = *(u8 ***)(mo + 0x78); u8 *c = 0;
+    if (!b || e < b || e - b > 32 || !readable(b, (u32)((e - b) * 4) + 4)) return;
+    for (u8 **q = b; q < e; q++) if (*q && readable(*q, 0x74) && *(u32 *)(*q + 0x24) == 0x17E9B6BDu) { c = *q; break; }
+    if (!c) return;
+    u8 **ib = *(u8 ***)(c + 0x64), **ie = *(u8 ***)(c + 0x68); int idx = -1;
+    if (!ib || ie < ib || ie - ib > 16 || !readable(ib, (u32)((ie - ib) * 4) + 4)) return;
+    for (int i = 0; ib + i < ie; i++) if (ib[i] && readable(ib[i] + 0x24, 4) && *(u32 *)(ib[i] + 0x24) == hash[h]) { idx = i; break; }
+    if (idx < 0) return;
+    *(s32 *)(c + 0x70) = idx;
+    u32 el = now - t0; *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0;
+    if (el >= 120 && el < 300) an[0] = 255;   /* released first, then the A that accepts it */
+    if (!logged) { logged = 1; out("  [loadout] game's select character: accepted hero "); dec((u32)h); out("\r\n"); } }
 static void class_screen(u16 *pb, u8 *an, XSTATE *s) {
     static int open, sel, need_release, eh = -1, pick; static u8 prev[256]; static int pdir;   /* eh = the hero chosen in CHOOSE HERO (H), edited in EDIT CLASS (C); pick = CHOOSE HERO open */
+    static int picked, my_hero = -1; static u32 tried;   /* picked: CHOOSE HERO confirmed during this lobby visit; my_hero: the hero then; tried: a ready press held back */
     u32 *ui = gpu_ui(); if (!ui) return; u32 now = GetTickCount();
     u8 *mo = menu_top(); int lobby = mo && *(u32 *)(mo + 0x24) == LOBBY_MENU;
+    if (!menu_is_open(LOBBY_MENU)) { picked = 0; my_hero = -1; }
+    else if (mo && *(u32 *)(mo + 0x24) == SELCHAR_MENU && picked) sc_auto(mo, my_hero, pb, an);
     int hero = -1; u32 me = 0; if (lobby) for (u32 n = 1; n <= 8; n++) { u8 *r = lobby_rec(n); if (r && (r[0] & 1) && gt_player_local(n)) { u32 c = *(u32 *)(r + 0x98); if (c < 4) { hero = (int)c; me = n; } break; } }
-    if (!lobby || hero < 0) { if (open) { open = 0; lo_save(); } pick = 0; eh = -1; ui[20] = ui[27] = 0; return; }
+    if (!lobby || hero < 0) { if (open) { open = 0; lo_save(); } pick = 0; eh = -1; ui[20] = ui[27] = 0; ui[19] = 0; return; }
     if (eh < 0 || (!pick && !open && eh != hero)) eh = hero;   /* outside the panels it follows the game's own value */
     lo_load();
     u8 down[256]; for (int k = 1; k < 256; k++) down[k] = (u8)key(k);
@@ -668,12 +697,17 @@ static void class_screen(u16 *pb, u8 *an, XSTATE *s) {
         int dir = down['A'] ? 3 : down['D'] ? 4 : 0;   /* Dec 8 (user): A / D switch the hero */
         int ok = LO_PRESSED(0x20), cancel = LO_PRESSED(0x1B);
         if (need_release) { if (!dir && !down['H'] && !down[0x20]) need_release = 0; dir = 0; ok = cancel = 0; }
-        if (dir && dir != pdir) eh = (eh + (dir == 4 ? 1 : 3)) & 3;
+        if (dir && dir != pdir) { for (int t = 0; t < 4; t++) { eh = (eh + (dir == 4 ? 1 : 3)) & 3; if (!hero_taken(eh, me)) break; } }   /* Dec 9: heroes a ready player holds are skipped */
+        else if (hero_taken(eh, me)) { for (int t = 0; t < 4; t++) { eh = (eh + 1) & 3; if (!hero_taken(eh, me)) break; } }
         pdir = dir;
-        if (ok) { pick = 0; hold = 1; if (eh != hero && !set_hero(me, eh)) eh = hero; out("  [loadout] choose hero: confirmed\r\n"); }
+        if (ok && hero_taken(eh, me)) ok = 0;
+        if (ok) { pick = 0; hold = 1; if (eh != hero && !set_hero(me, eh)) eh = hero; else { picked = 1; my_hero = eh; } out("  [loadout] choose hero: confirmed\r\n"); }
         else if (cancel) { pick = 0; hold = 1; eh = hero; out("  [loadout] choose hero: cancelled\r\n"); }
         *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; }
     else if (!open) { if (down[0x0D]) { *pb &= ~0x10; an[0] = 255; }   /* Dec 8 (user): Enter = ready (the game's A) in the lobby, not START */
+        if ((!picked || hero != my_hero || hero_taken(hero, me)) && (an[0] || (*pb & 0x10))) {   /* Dec 9: no ready before a hero is picked */
+            if (!tried || (s32)(now - tried) > 1000) out("  [loadout] ready held back: no hero picked yet\r\n");
+            tried = now; an[0] = 0; *pb &= ~0x10; }
         if (LO_PRESSED('C')) { open = 1; sel = 0; need_release = 1; out("  [loadout] edit class opened\r\n"); }
         else if (LO_PRESSED('H')) { pick = 1; need_release = 1; out("  [loadout] choose hero opened\r\n"); } }
     else {
@@ -693,7 +727,9 @@ static void class_screen(u16 *pb, u8 *an, XSTATE *s) {
     for (int k = 0; k < 256; k++) prev[k] = down[k];
     ui[26] = (u32)hero;   /* ui[26] = this PC's own hero */
     ui[21] = (u32)eh; ui[22] = (u32)sel; { int s0 = eh == 2 ? 1 : 0; ui[23] = (u32)(g_lo[eh][s0] >= 0 ? g_lo[eh][s0] : g_lo_def[eh][s0]); ui[24] = (u32)(g_lo[eh][s0 ^ 1] >= 0 ? g_lo[eh][s0 ^ 1] : g_lo_def[eh][s0 ^ 1]); }   /* shown order: primary, secondary */
-    ui[25] = g_online; ui[20] = open ? (now | 1) : 0; ui[27] = pick ? (now | 1) : 0; }
+    ui[25] = g_online; ui[20] = open ? (now | 1) : 0; ui[27] = pick ? (now | 1) : 0;
+    {   /* Dec 9: ui[19] = the lobby prompt: 0 none, 1 pick a hero first, 2 your hero was taken; | 0x100 while a ready press was just held back */
+        u32 st = picked && hero == my_hero ? (hero_taken(hero, me) ? 2u : 0u) : 1u; if (st && tried && (s32)(now - tried) < 2500) st |= 0x100; ui[19] = st; } }
 static void gt_screen(u16 *pb, u8 *an, XSTATE *s) {
     static int open, need_release; static u8 prev[256]; static u32 close_until; static char keep[16]; static int keep_len;
     u32 now = GetTickCount(); u32 *pd = gpu_ui(); if (!pd) return;

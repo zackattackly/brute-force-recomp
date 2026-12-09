@@ -522,3 +522,10 @@ ealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
 - Text: key caps anti-aliased; the 3 font sheets (hashes 0x4FA6C9A6, 0xE9CD59C5, 0xF16D0ACD) rebuilt 4x sharp with mipmaps (font_build; nofontsharp.txt = off).
 - v0.124 (Dec 9): friend had NO input at all on v0.123: rn_screen's close_until (0 at start) was compared signed against GetTickCount; on a PC up over
   24.8 days that read as "closing" forever and wiped every key and button. Same trap as Milestone 100: test a timer for 0 first.
+- Test aid (Dec 9, user: "All working"): loader\uptimetest.txt (days, default 25) moves GetTickCount in bfcore.dll and bfview.exe (ticktest.h, IAT redirect) to
+  test long-uptime bugs; the log says "UPTIME TEST". Built locally, not in v0.124.
+- v0.125 (Dec 9, user: "make it so we cant ready up until we pick a hero and give us a prompt saying so"): input.c class_screen holds back the lobby's ready
+  (A / Enter / START) until CHOOSE HERO was confirmed this lobby visit; RING ui[19] = prompt (1 pick a hero, 2 hero taken, | 0x100 just held back), drawn by
+  bfgl.c on the roster's count line. hero_taken: a hero held by a READY player on another PC (every record starts as Tex, so unready ones say nothing);
+  CHOOSE HERO skips those. The game's SELECT CHARACTER screen (0xEBAD668D, shown to a joiner after ready) is accepted at once with the lobby pick (sc_auto:
+  list child 0x17E9B6BD of menu +0x74, items +0x24 = name hash, +0x70 = index, then A). Not yet tested with two PCs.

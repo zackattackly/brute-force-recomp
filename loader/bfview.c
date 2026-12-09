@@ -156,7 +156,9 @@ static void music_start(void) {
     char st[64]; st[0] = 0; mciSendStringA("status bfmusic mode", st, sizeof st, 0);
     HANDLE f = CreateFileA("music_status.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (f != (HANDLE)-1) { u32 w, k = 0; while (st[k]) k++; if (e) { st[0] = 'E'; k = 1; } WriteFile(f, st, k, &w, 0); CloseHandle(f); }
 }
+#include "ticktest.h"
 void WINAPI start(void) {
+    tick_test(GetModuleHandleA(0));   /* Dec 9: uptimetest.txt (the loader logs it) */
     HANDLE m = 0;
     for (int i = 0; i < 100 && !m; i++) { m = OpenFileMappingA(0x6 /* read, write */, 0, "BruteForcePCLoader_View"); if (!m) Sleep(50); }
     if (!m || !(v = MapViewOfFile(m, 0x6, 0, 0, sizeof(VIEW))) || v->magic != 0x56584642) ExitProcess(1);
