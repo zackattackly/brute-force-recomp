@@ -529,3 +529,6 @@ ealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
   bfgl.c on the roster's count line. hero_taken: a hero held by a READY player on another PC (every record starts as Tex, so unready ones say nothing);
   CHOOSE HERO skips those. The game's SELECT CHARACTER screen (0xEBAD668D, shown to a joiner after ready) is accepted at once with the lobby pick (sc_auto:
   list child 0x17E9B6BD of menu +0x74, items +0x24 = name hash, +0x70 = index, then A). Not yet tested with two PCs.
+- v0.126 (Dec 9): the friend's game lost 73 received frames as the mission started (no free receive buffer while loading), waited at step 28
+  and left the match. net.c now holds such frames (g_rxq, 256 frames, 5 s, in order) and hands them over on every NIC register access / new
+  frame (rx_flush). "[net] frames" line: held N late M. Not yet tested with two PCs.
