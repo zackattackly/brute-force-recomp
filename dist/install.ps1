@@ -51,6 +51,33 @@ if (-not (Test-GameFolder $game)) {
 Set-Content (Join-Path $Target 'gamepath.txt') $game -Encoding ascii
 Write-Host "  Game folder: $game"
 
+# 2b. Dec 8: the co-op lobby's heroes and guns. They are made from the game's data, so this download has none: they are built once
+#     from YOUR game folder, with the official portable Python from python.org (checked against its published SHA-256).
+$lb = Join-Path $Target 'lobby'; $stamp = Join-Path $lb 'made_v1.txt'
+if (-not (Test-Path $stamp)) {
+    Write-Host "  Building the co-op lobby's heroes and guns from your game (once, about 2 minutes)..."
+    $py = Join-Path $Target 'python\python.exe'
+    try {
+        if (-not (Test-Path $py)) {
+            $pz = Join-Path $env:TEMP 'bf-python-3.15.2-embed-amd64.zip'
+            Write-Host "  Downloading portable Python 3.15.2 (13 MB) from python.org..."
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $pp = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -UseBasicParsing 'https://www.python.org/ftp/python/3.15.2/python-3.15.2-embed-amd64.zip' -OutFile $pz
+            $ProgressPreference = $pp
+            if ((Get-FileHash $pz -Algorithm SHA256).Hash -ne 'D012F3AA29CF07436DAE8AEA1FEC0FD195C2612A0B059B1F915AE0AFB9AD1F62') { Remove-Item $pz; throw 'the Python download was damaged (checksum differs)' }
+            Expand-Archive $pz (Join-Path $Target 'python') -Force; Remove-Item $pz
+        }
+        & $py -I (Join-Path $Target 'lobbytools\make_lobby.py') $game $lb
+        if ($LASTEXITCODE -ne 0) { throw "the build stopped (code $LASTEXITCODE)" }
+        Set-Content $stamp 'made from the game by lobbytools\make_lobby.py' -Encoding ascii
+        Write-Host "  Lobby heroes and guns ready."
+    } catch {
+        Write-Host "  Could not build the lobby's heroes and guns: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "  The game works without them (the lobby shows no heroes). Run the installer again to retry." -ForegroundColor Yellow
+    }
+}
+
 # 3. online play: PLAY ONLINE in the game's menu finds matches through the online server (server.txt holds its address)
 $np = Join-Path $Target 'netplay.txt'
 # Milestone 100: online play needs no setup. PLAY ONLINE goes through the online server's relay (server.txt), so nobody forwards

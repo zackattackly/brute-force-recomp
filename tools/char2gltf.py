@@ -32,6 +32,7 @@ import anim2json as AJ
 import anim2bvh as AB
 
 SKIN = 0x13d18cfc
+SKIN2 = 0xe7fd942a   # Dec 8: two-bone skin (Hawk's and Flint's hair): weights at +24..25, palette slots at +26..27
 
 def mirror_m(R, t):
     S = [1, 1, -1]
@@ -206,7 +207,7 @@ def export_character(path, arch, archs, lib, data, mats, pngs, clips):
     for g in mesh.iter('geoset'):
         mt = g.find('material-name'); mname = (mt.text or '').strip() if mt is not None else ''
         for prim, ic, io, vt, vc, vo, pi in skin_batches(g):
-            if vt != SKIN or vo + vc * 32 > len(data): continue
+            if vt not in (SKIN, SKIN2) or vo + vc * 32 > len(data): continue
             palette = palettes[pi] if 0 <= pi < len(palettes) else palettes[0]
             prim, ind = MO.read_indices(data, prim, ic, io)
             if ind is None: continue
@@ -218,6 +219,7 @@ def export_character(path, arch, archs, lib, data, mats, pngs, clips):
                 L = math.sqrt(nx * nx + ny * ny + nz * nz) or 1; nrm.append((nx / L, ny / L, -nz / L))
                 u, v = struct.unpack_from('<2f', data, p + 16); uv.append((u, v))
                 w = data[p + 24:p + 28]; s = data[p + 28:p + 32]
+                if vt == SKIN2: w = bytes([data[p + 24], data[p + 25], 0, 0]); s = bytes([data[p + 26], data[p + 27], 0, 0])
                 jj, ww = [], []
                 for q in range(4):
                     slot = (s[q] - 1) // 5
@@ -294,7 +296,7 @@ def export_character(path, arch, archs, lib, data, mats, pngs, clips):
 def main(args):
     if not args:
         print(__doc__); return 1
-    root = args[0]
+    root = args[0]; only = set(args[1:])   # optional: only these model archetypes (e.g. #1d5f6584)
     print('indexing materials and textures...', flush=True)
     mats, pngs = MO.index_data(root)
     print('reading animation libraries...', flush=True)
@@ -322,6 +324,7 @@ def main(args):
     out_dir = os.path.join(root, 'characters_glb')
     total, done = 0, set()
     for i, x in enumerate(sorted(libs), 1):
+        if only and not any(o in open(x, encoding='latin-1').read() for o in only): continue
         try: tree = ET.parse(x)
         except ET.ParseError: continue
         lib = next(tree.iter('mesh-library'), None)
@@ -340,7 +343,7 @@ def main(args):
         data = open(dp, 'rb').read()
         for a in cands:
             aname = (a.find('name').text or '').strip()
-            if aname in done: continue          # the same character appears in many levels
+            if aname in done or (only and aname not in only): continue          # the same character appears in many levels
             lab, sets = links.get(aname, (None, []))
             clips, seen = [], set()
             for s in sets:

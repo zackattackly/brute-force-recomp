@@ -37,6 +37,7 @@ u32 g_last_pad[3];   /* the last state given to the game: buttons, analog A B X 
    the XINPUT_GAMEPAD, pad[34] rumble back). Polled here, a check with no controller connected loaded helper DLLs, and
    every other thread of this process stayed suspended for ~1.5 s each time (every 2 s): the sound and picture stutter. */
 u32 *gpu_pad(void);
+u32 *gpu_ui(void);   /* Dec 7: menu UI words (bfgl.h RING ui) */
 extern void *g_player_char;
 extern u32 g_online, g_mouse_on;   /* the mouse is aiming (set each XInputGetState; read by the aim-assist hooks below) */
 static PCSTATE g_pc; static volatile int g_pc_ok;
@@ -321,6 +322,405 @@ static void pause_order(void) {
     static u32 nl; if (nl++ < 5) { out("  [pause] no RESTART CHAPTER here: QUIT moved below MOUSE SENSITIVITY, y "); dec((u32)IY(it[3])); out("\r\n"); }
     #undef IY
 }
+/* ---- Dec 6: GAMER TAG (main menu; user: "add an option to change gamer tag in main menu") ----
+   gamertag.txt keeps the name (up to 15 characters). The game names a player in the lobby from the record it sends when he joins
+   or hosts (0x1ED1F0, eax = record: +0xC the profile's name id, +0x18 its name, UTF-16; 16 characters are sent): the Default and
+   Inverted profiles (ids 0x0A6DE845 / 0x15A3164E) send no name and show as "PLAYER n". gt_fill puts the tag into the record at the
+   two places it is sent (0x7CE1C, 0x7D0AE), and the two places that name the players (0x1EE44C, 0x1EF666) use a record's name
+   whenever it has one, and this PC's own session players are given the tag (gt_local_dest / gt_local_slot). Only the name changes,
+   never the id, so the profile's settings are untouched; offline the profile names stay (they tell the saves apart).
+   The screen (GT_MENU, tools\kbmenu_patch.py) holds the texts; the viewer draws the name box (bfgl.c gt_draw) from RING ui[0] =
+   tick | 1 while open, ui[1] = length, ui[2..5] = the characters (4 a word). (Dec 7: was pad[84..89], which the performance panel uses.) */
+#define GT_MENU 0x4b42a042u
+static char g_gt[16]; static int g_gt_len = -1;
+static void gt_load(void) {
+    if (g_gt_len >= 0) return; g_gt_len = 0;
+    IMP HANDLE WINAPI CreateFileA(const char *, DWORD, DWORD, void *, DWORD, DWORD, HANDLE); IMP BOOL WINAPI ReadFile(HANDLE, void *, DWORD, DWORD *, void *); IMP BOOL WINAPI CloseHandle(HANDLE);
+    HANDLE f = CreateFileA("gamertag.txt", 0x80000000, 1, 0, 3, 0x80, 0); if (f == (HANDLE)-1) return;
+    char t[64]; DWORD n = 0; ReadFile(f, t, 63, &n, 0); CloseHandle(f);
+    for (DWORD i = 0; i < n && g_gt_len < 15; i++) { char c = t[i]; if (c == 13 || c == 10) break; if (c >= 0x20 && c < 0x7F) g_gt[g_gt_len++] = c; }
+    while (g_gt_len && g_gt[g_gt_len - 1] == ' ') g_gt_len--; g_gt[g_gt_len] = 0;
+    if (g_gt_len) { out("  [gamertag] "); out(g_gt); out("\r\n"); } }
+static void gt_save(void) {
+    IMP HANDLE WINAPI CreateFileA(const char *, DWORD, DWORD, void *, DWORD, DWORD, HANDLE); IMP BOOL WINAPI WriteFile(HANDLE, const void *, DWORD, DWORD *, void *); IMP BOOL WINAPI CloseHandle(HANDLE);
+    HANDLE f = CreateFileA("gamertag.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (f == (HANDLE)-1) return;
+    char t[20]; int q = 0; for (int i = 0; i < g_gt_len; i++) t[q++] = g_gt[i]; t[q++] = 13; t[q++] = 10; DWORD w; WriteFile(f, t, (DWORD)q, &w, 0); CloseHandle(f);
+    out("  [gamertag] saved: "); out(g_gt_len ? g_gt : "(none: the profile's name)"); out("\r\n"); }
+__attribute__((used)) void __cdecl gt_fill(u8 *rec) {   /* the record about to be sent: our tag as its name */
+    gt_load(); if (!g_gt_len || !readable(rec, 0x40)) return;
+    u16 *w = (u16 *)(rec + 0x18); int i = 0; for (; i < g_gt_len; i++) w[i] = (u8)g_gt[i]; for (; i < 16; i++) w[i] = 0;
+    static u32 nl; if (nl++ < 8) { out("  [gamertag] sent as "); out(g_gt); out("\r\n"); } }
+__attribute__((naked)) static void gt_send_stub(void) { __asm__ volatile(
+    "pushal\n\t pushl %eax\n\t call _gt_fill\n\t addl $4, %esp\n\t popal\n\t pushl $0x1ED1F0\n\t ret"); }
+/* this PC's own players in an online session show the tag too (user: "only show online"; the profile names stay everywhere else, they
+   tell the saves apart). A session player n is on this PC unless the game marks his controller as remote:
+   [[[0x469948] + 0x22C + n * 4] + 0xC4] + 0xBC == 4 (as in menu_mine). Session player n: slot sess + (n - 1) * 0x598, name at +0x670 (64 UTF-16). */
+static int gt_player_local(u32 n) {
+    if (n < 1 || n > 8) return 0; u8 *w = *(u8 **)0x469948; if (!w || !readable(w + 0x22C + n * 4, 4)) return 0;
+    u8 *q = *(u8 **)(w + 0x22C + n * 4); if (!q || !readable(q + 0xC4, 4)) return 0; u8 *c = *(u8 **)(q + 0xC4); if (!c || !readable(c + 0xBC, 4)) return 0;
+    return *(u32 *)(c + 0xBC) != 4; }
+static void gt_put(u16 *dst, u32 n) { int i = 0; for (; i < g_gt_len; i++) dst[i] = (u8)g_gt[i]; for (; i < 64; i++) dst[i] = 0;
+    static u32 nl; if (nl++ < 8) { out("  [gamertag] session player "); dec(n); out(" (this PC) shown as "); out(g_gt); out("\r\n"); } }
+__attribute__((used)) u32 g_gt_ret;
+static u8 *g_gt_sess;   /* the session (its player slots), seen by the two hooks below */
+__attribute__((used)) u32 __cdecl gt_local_dest(u32 n, u8 *dest) {   /* 0x1EE44C: dest = player n's name */
+    if (n >= 1 && n <= 8 && dest) g_gt_sess = dest - 0x670 - (n - 1) * 0x598;
+    gt_load(); if (!g_gt_len || !gt_player_local(n) || !readable(dest, 0x80)) return 0; gt_put((u16 *)dest, n); return 1; }
+__attribute__((used)) u32 __cdecl gt_local_slot(u32 n, u8 *sess) {   /* 0x1EF666: returns player n's slot once its name is the tag */
+    if (sess) g_gt_sess = sess;
+    gt_load(); if (!g_gt_len || !gt_player_local(n) || !sess) return 0; u8 *sl = sess + (n - 1) * 0x598; if (!readable(sl + 0x670, 0x80)) return 0;
+    gt_put((u16 *)(sl + 0x670), n); return (u32)sl; }
+__attribute__((naked)) static void gt_name_stub1(void) { __asm__ volatile(   /* 0x1EE44C: edi = player ebp's record, ebx = where his name goes; the name -> 0x1EE45D, "PLAYER n" -> 0x1EE46E, done -> 0x1EE494 */
+    "pushal\n\t pushl %ebx\n\t pushl %ebp\n\t call _gt_local_dest\n\t addl $8, %esp\n\t movl %eax, _g_gt_ret\n\t popal\n\t"
+    "cmpl $0, _g_gt_ret\n\t je 3f\n\t pushl $0x1EE494\n\t ret\n\t"
+    "3: movl 0xC(%edi), %eax\n\t cmpw $0, 0x18(%edi)\n\t jne 1f\n\t"
+    "cmpl $0x0A6DE845, %eax\n\t je 2f\n\t cmpl $0x15A3164E, %eax\n\t je 2f\n\t"
+    "1: pushl $0x1EE45D\n\t ret\n\t 2: pushl $0x1EE46E\n\t ret"); }
+__attribute__((naked)) static void gt_name_stub2(void) { __asm__ volatile(   /* 0x1EF666: a record arrived (ebx + 0x1C; player at ebx + 0x18, name at ebx + 0x34), ecx = its id, ebp = the session */
+    "pushal\n\t pushl %ebp\n\t pushl 0x18(%ebx)\n\t call _gt_local_slot\n\t addl $8, %esp\n\t movl %eax, _g_gt_ret\n\t popal\n\t"
+    "cmpl $0, _g_gt_ret\n\t je 3f\n\t movl _g_gt_ret, %esi\n\t pushl $0x1EF6C6\n\t ret\n\t"
+    "3: cmpw $0, 0x34(%ebx)\n\t jne 1f\n\t"
+    "cmpl $0x0A6DE845, %ecx\n\t je 2f\n\t cmpl $0x15A3164E, %ecx\n\t je 2f\n\t"
+    "1: pushl $0x1EF676\n\t ret\n\t 2: pushl $0x1EF696\n\t ret"); }
+/* Dec 7 (user's screenshot: the host's WAITING FOR PEERS list shows "Xbox 1 (Host) / Your Xbox Console"): the consoles in that list are
+   named by gamer tag. Labels set at 0xF3270 (the host's own), 0xF32BA (the host, on a client) and 0xF34A7 ("Xbox %d", with "Your Xbox
+   Console" under this PC's own) go through gt_text: "Xbox N" becomes this PC's tag on its own console, and on another the name of a
+   session player on another PC (their tag when they have this version), in session order; a label stays as it is when no name is known. */
+static u16 g_gt_lbl[300];
+static int g_gt_own = 0;   /* this PC's console number, once seen */
+static int gt_match(const u16 *t, const char *p) { for (int i = 0; p[i]; i++) if (t[i] != (u8)p[i]) return 0; return 1; }
+__attribute__((used)) u16 *__cdecl gt_text(const u16 *t) {
+    gt_load(); if (!t || !readable((void *)t, 16) || !gt_match(t, "Xbox ") || t[5] < '1' || t[5] > '9') return 0;
+    int N = 0, i = 5; while (t[i] >= '0' && t[i] <= '9' && i < 8) N = N * 10 + t[i++] - '0';
+    const u16 *rest = t + i; int own = 0; for (int k = 0; rest[k] && k < 200; k++) if (gt_match(rest + k, "Your Xbox")) { own = 1; break; }
+    u16 nm[64]; int L = 0;
+    if (own) { g_gt_own = N; if (!g_gt_len) return 0; for (; L < g_gt_len; L++) nm[L] = (u8)g_gt[L]; }
+    else {   /* the other PCs' players, in session order; the k-th other console gets the k-th */
+        u8 *ss = g_gt_sess; if (!ss) return 0; const u16 *R[8]; int nr = 0;
+        for (u32 n = 1; n <= 8; n++) { u16 *w = (u16 *)(ss + (n - 1) * 0x598 + 0x670); if (!readable(w, 0x80) || !w[0] || gt_player_local(n)) continue; R[nr++] = w; }
+        if (!nr) return 0; int k = nr == 1 ? 0 : (N - 1) - (g_gt_own && g_gt_own < N ? 1 : 0); if (k < 0 || k >= nr) return 0;
+        for (; L < 63 && R[k][L]; L++) nm[L] = R[k][L]; }
+    int q = 0; for (int j = 0; j < L; j++) g_gt_lbl[q++] = nm[j]; for (int k = 0; rest[k] && q < 298; k++) g_gt_lbl[q++] = rest[k]; g_gt_lbl[q] = 0;
+    static u32 nl; if (nl++ < 12) { out("  [gamertag] console "); dec((u32)N); out(own ? " (this PC)" : " (other PC)"); out(" labelled with its player's name\r\n"); }
+    return g_gt_lbl; }
+__attribute__((naked)) static void gt_label_stub(void) { __asm__ volatile(   /* in place of a call to UIText_SetText (0x10A7D0: esi = control, edi = text) */
+    "pushal\n\t pushl %edi\n\t call _gt_text\n\t addl $4, %esp\n\t movl %eax, _g_gt_ret\n\t popal\n\t"
+    "cmpl $0, _g_gt_ret\n\t je 1f\n\t pushl %edi\n\t movl _g_gt_ret, %edi\n\t movl $0x10A7D0, %eax\n\t call *%eax\n\t popl %edi\n\t ret\n\t"
+    "1: pushl $0x10A7D0\n\t ret"); }
+static void gt_hooks(void) {
+    int n = 0; static const u32 cs[2] = {0x7CE1C, 0x7D0AE};
+    for (int i = 0; i < 2; i++) { u8 *p = (u8 *)cs[i]; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x1ED1F0) { *(s32 *)(p + 1) = (s32)((u32)gt_send_stub - (cs[i] + 5)); n++; } }
+    { u8 *p = (u8 *)0x1EE44C; static const u8 e[17] = {0x8B,0x47,0x0C,0x3D,0x45,0xE8,0x6D,0x0A,0x74,0x18,0x3D,0x4E,0x16,0xA3,0x15,0x74,0x11}; int ok = 1; for (int k = 0; k < 17; k++) if (p[k] != e[k]) ok = 0;
+        if (ok) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)gt_name_stub1 - (0x1EE44C + 5); for (int k = 5; k < 17; k++) p[k] = 0x90; n += 10; } }
+    { u8 *p = (u8 *)0x1EF666; static const u8 e[16] = {0x81,0xF9,0x45,0xE8,0x6D,0x0A,0x74,0x28,0x81,0xF9,0x4E,0x16,0xA3,0x15,0x74,0x20}; int ok = 1; for (int k = 0; k < 16; k++) if (p[k] != e[k]) ok = 0;
+        if (ok) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)gt_name_stub2 - (0x1EF666 + 5); for (int k = 5; k < 16; k++) p[k] = 0x90; n += 100; } }
+    { static const u32 ls[3] = {0xF3270, 0xF32BA, 0xF34A7};   /* the console labels */
+        for (int i = 0; i < 3; i++) { u8 *p = (u8 *)ls[i]; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x10A7D0) { *(s32 *)(p + 1) = (s32)((u32)gt_label_stub - (ls[i] + 5)); n += 1000; } } }
+    out("Gamer tag hooks: "); dec((u32)n); out(" (3112 = all)\r\n"); gt_load(); }
+/* ---- Dec 7: the lobby roster (user: "a player roster on the right side ... add a ready up option") ----
+   While this PC's WAITING FOR PEERS screen (0xE3366B5D, the co-op lobby) is open, each session player's record (the game's own, the same on
+   every PC: [[0x469B58] + 8] vfunc 0x130 (n), n = 1..8) goes to RING ui[16..] for the viewer (bfgl.c roster_draw). Record: +0 flags (1 joined,
+   0x20 ready = accepted his profile and character: the host's launch waits for every joined player to be ready, 0xF2C60), +8 console (0 = the
+   host's), +0x18 name, +0x98 character (4 none). This PC's own players show the gamer tag. */
+#define LOBBY_MENU 0xE3366B5Du
+static u8 *lobby_rec(u32 n) {
+    u8 *top = *(u8 **)0x469B58; if (!top || !readable(top + 8, 4)) return 0; u8 *o = *(u8 **)(top + 8); if (!o || !readable(o, 4)) return 0;
+    u32 *vt = *(u32 **)o; if (!vt || !readable(vt + 0x130 / 4, 4)) return 0; u32 fn = vt[0x130 / 4]; if (fn < 0x10000 || fn > 0x400000) return 0;
+    u8 *r = ((u8 *(__thiscall *)(void *, u32))fn)(o, n); return r && readable(r, 0xA8) ? r : 0; }
+/* the 27 player weapons (mk_aslt, lshot_75, kman_auto, pu_cutter, therm_sweeper: names of ours, the game only has their hashes) (names and their hashes, as in the object types) */
+static const u32 g_wpn_hash[27] = {0xe671e0f8, 0x0a6efa4f, 0xf9d9c089, 0xfc8af8aa, 0xe93533d1, 0xeae7f2e3, 0x08ae4782, 0x1545a4e4, 0xea241276, 0xe9be70f0, 0x197bfb0e, 0x1c8e42e0, 0x054f7143, 0xfa1e9bc8, 0xffee5e70, 0xfa9e169d, 0x0c3db625, 0xf14691fc, 0x096d03f6, 0xe5721941, 0xed3f6b0c, 0x16c52387, 0x1b0310e6, 0x13961ba4, 0x0629d0df, 0x160ad066, 0x0781db47};
+static const char *const g_wpn_name[27] = {"bio_pistol", "laser_pistol", "particle_pistol", "sonic_pistol", "standard_pistol", "kman_auto", "bio_rifle", "cutter_rifle", "energy_rifle", "grenade_rifle", "laser_rifle", "particle_rifle", "rail_rifle", "sonic_rifle", "standard_rifle", "standard_shotgun", "mk_aslt", "lshot_75", "bio_cannon", "laser_cannon", "missile_cannon", "particle_cannon", "rail_cannon", "sonic_cannon", "standard_cannon", "pu_cutter", "therm_sweeper"};
+static void lobby_feed(void) {
+    u32 *ui = gpu_ui(); if (!ui) return; u32 now = GetTickCount();
+    if (!menu_is_open(LOBBY_MENU)) { ui[16] = 0; return; }
+    gt_load(); u32 cnt = 0; static u32 seen[8];
+    for (u32 n = 1; n <= 8; n++) {
+        u32 *w = ui + 32 + (n - 1) * 8; for (int k = 0; k < 8; k++) w[k] = 0;
+        u8 *r = lobby_rec(n); if (!r || !(r[0] & 1)) { seen[n - 1] = 0; continue; }
+        u32 con = *(u32 *)(r + 8), ch = *(u32 *)(r + 0x98), fl = r[0] & 0xFF; int loc = gt_player_local(n);
+        if (loc) fl |= 0x100; if (con == 0) fl |= 0x200;
+        char nm[17]; int L = 0;
+        if (loc && g_gt_len) for (; L < g_gt_len; L++) nm[L] = g_gt[L];
+        else { u16 *t = (u16 *)(r + 0x18); for (; L < 16 && t[L]; L++) nm[L] = t[L] < 0x80 ? (char)t[L] : '?'; }
+        if (!L) { const char *d = "PLAYER "; for (; d[L]; L++) nm[L] = d[L]; nm[L++] = (char)('0' + n); }
+        for (; L < 16; L++) nm[L] = 0;
+        w[0] = fl; w[1] = con; w[2] = ch; for (int i = 0; i < 4; i++) { u32 v = 0; for (int b = 0; b < 4; b++) v |= (u32)(u8)nm[i * 4 + b] << (b * 8); w[3 + i] = v; }
+        cnt++;
+        u32 sig = fl << 16 ^ con << 8 ^ ch; if (sig != seen[n - 1]) { seen[n - 1] = sig; out("  [lobby] player "); dec(n); out(": "); out(nm[0] ? nm : "?"); out(" flags "); hex(fl); out(" console "); dec(con); out(" character "); dec(ch); out("\r\n"); } }
+    { u8 *mt = menu_top(); u32 top = mt ? *(u32 *)(mt + 0x24) : 0; static u32 last_top; ui[18] = top;   /* Dec 7: the menu on top (the viewer hides the lab while another one is) */
+      if (top != last_top) { last_top = top; out("  [lobby] top menu "); hex(top); out("\r\n"); } }
+    ui[17] = cnt; ui[16] = now | 1; }
+/* Dec 7-8 (lobby stage 3): EDIT CLASS - each hero's two starting weapons, chosen from the weapon types the hero may carry (the game's own
+   limit-weapon rules: Tex rifle/cannon + rifle/cannon, Brutus rifle + rifle/cannon, Hawk pistol + rifle, Flint rifle + pistol).
+   Where: when a mission sets up the squad, 0x884B0 copies the hero type's weapons (type +0x2D4 / +0x2D8, name hashes) into the squad
+   record (+0x10 / +0x14); the hook at 0x8857D (lo_stub) puts the chosen ones there instead, if the level has them (0x160DA0 = the
+   object-type lookup by hash). Later chapters keep what the squad carried, as before. The hero is told by its default pair.
+   Choices: loader\loadout.txt (one line per hero: Tex, Brutus, Hawk, Flint; two weapon names, "-" = the usual one).
+   Panel: in the co-op lobby, H = CHOOSE HERO (A / D: the hero, Space: take it - set_hero, the game's own way; Esc: keep yours), C = EDIT CLASS for
+   this PC's hero (Up/Down slot, Left/Right weapon, C / Enter / Esc done); the viewer
+   draws it (bfgl.c class_draw, RING ui[20..24]). Online the choices are not sent to the other PCs yet, so online the usual weapons stay. */
+#define WP_P 0x3Fu
+#define WP_R 0x3FFC0u
+#define WP_C 0x7FC0000u
+static const u32 g_lo_allow[4][2] = {{WP_R | WP_C, WP_R | WP_C}, {WP_R, WP_R | WP_C}, {WP_P, WP_R}, {WP_R, WP_P}};
+static const int g_lo_def[4][2] = {{10, 24}, {7, 15}, {4, 10}, {14, 1}};
+static int g_lo[4][2] = {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}}; static int g_lo_loaded;
+static int lo_index(const char *n, int L) { for (int k = 0; k < 27; k++) { const char *w = g_wpn_name[k]; int i = 0; while (i < L && w[i] && w[i] == n[i]) i++; if (i == L && !w[i]) return k; } return -1; }
+static void lo_load(void) {
+    if (g_lo_loaded) return; g_lo_loaded = 1;
+    HANDLE f = CreateFileA("loadout.txt", 0x80000000, 1, 0, 3, 0x80, 0); if (f == (HANDLE)-1) return;
+    char b[600]; DWORD n = 0; ReadFile(f, b, sizeof b - 1, &n, 0); CloseHandle(f); b[n] = 0;
+    int h = 0, sl = 0; u32 i = 0;
+    while (i < n && h < 4) { while (i < n && (b[i] == ' ' || b[i] == '\t')) i++;
+        if (b[i] == '\r' || b[i] == '\n') { if (sl) { h++; sl = 0; } i++; continue; }
+        u32 s0 = i; while (i < n && b[i] != ' ' && b[i] != '\t' && b[i] != '\r' && b[i] != '\n') i++;
+        if (sl < 2) { int k = lo_index(b + s0, (int)(i - s0)); g_lo[h][sl] = (k >= 0 && (g_lo_allow[h][sl] >> k & 1)) ? k : -1; sl++; } }
+    out("  [loadout] loaded loadout.txt\r\n"); }
+static void lo_save(void) {
+    static const char *const hero[4] = {"Tex", "Brutus", "Hawk", "Flint"};
+    HANDLE f = CreateFileA("loadout.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (f == (HANDLE)-1) return; DWORD w;
+    for (int h = 0; h < 4; h++) { for (int sl = 0; sl < 2; sl++) { const char *n = g_lo[h][sl] >= 0 ? g_wpn_name[g_lo[h][sl]] : "-"; u32 L = 0; while (n[L]) L++; WriteFile(f, n, L, &w, 0); WriteFile(f, " ", 1, &w, 0); }
+        WriteFile(f, "   (", 4, &w, 0); u32 L = 0; while (hero[h][L]) L++; WriteFile(f, hero[h], L, &w, 0); WriteFile(f, ")\r\n", 3, &w, 0); }
+    CloseHandle(f); out("  [loadout] saved loadout.txt\r\n"); }
+static u32 lo_type(u32 h) {   /* the object type with this name hash in the loaded level, or 0 */
+    u32 mgr = *(u32 *)0x469980; if (!mgr || !readable((void *)mgr, 0x10)) return 0; u32 hv = h, r, c = mgr, d = (u32)&hv;
+    __asm__ volatile("pushl $1\n\tpushl $-1\n\tcall *%%edi" : "=a"(r), "+c"(c), "+d"(d) : "D"(0x160DA0u) : "memory", "cc"); return r; }
+void __cdecl lo_pick(u8 *type, u8 *rec) {
+    u32 a = *(u32 *)(type + 0x2D4), b = *(u32 *)(type + 0x2D8); int hero = -1;
+    for (int h = 0; h < 4; h++) if (a == g_wpn_hash[g_lo_def[h][0]] && b == g_wpn_hash[g_lo_def[h][1]]) hero = h;
+    u32 o[2] = {a, b};
+    if (hero >= 0 && !g_online) { lo_load();
+        for (int sl = 0; sl < 2; sl++) { int k = g_lo[hero][sl]; if (k < 0 || k == g_lo_def[hero][sl]) continue;
+            if (lo_type(g_wpn_hash[k])) o[sl] = g_wpn_hash[k]; else { out("  [loadout] "); out(g_wpn_name[k]); out(" is not in this level: the usual weapon\r\n"); } } }
+    *(u32 *)(rec + 0x10) = o[0]; *(u32 *)(rec + 0x14) = o[1];
+    if (hero >= 0) { static const char *const hn[4] = {"Tex", "Brutus", "Hawk", "Flint"}; out("  [loadout] "); out(hn[hero]); out(" starts with ");
+        for (int sl = 0; sl < 2; sl++) { int k = -1; for (int j = 0; j < 27; j++) if (g_wpn_hash[j] == o[sl]) k = j; out(k >= 0 ? g_wpn_name[k] : "?"); out(sl ? "" : " + "); }
+        out(g_online ? " (online: the usual weapons)\r\n" : "\r\n"); } }
+__attribute__((naked)) static void lo_stub(void) { __asm__ volatile("pushal\n\tpushl %esi\n\tpushl %eax\n\tcall _lo_pick\n\taddl $8, %esp\n\tpopal\n\tret"); }
+static void lo_hooks(void) {
+    static const u8 want[18] = {0x8B, 0x88, 0xD4, 2, 0, 0, 0x89, 0x4E, 0x10, 0x8B, 0x90, 0xD8, 2, 0, 0, 0x89, 0x56, 0x14};
+    u8 *p = (u8 *)0x8857D; for (int i = 0; i < 18; i++) if (p[i] != want[i]) { out("Edit class: bytes differ\r\n"); return; }
+    p[0] = 0xE8; *(s32 *)(p + 1) = (s32)((u32)lo_stub - 0x88582); for (int i = 5; i < 18; i++) p[i] = 0x90; out("Edit class: starting weapons from loadout.txt\r\n"); }
+static u8 *cur_gun(u8 *c); static void fo(float v);
+/* the panel (co-op lobby, this PC's character) */
+#define PROFILES_MENU 0x14761942u   /* the PROFILES screen (its X = the game's delete) */
+static int profiles_menu(void) { u8 *mo = menu_top(); return mo && readable(mo + 0x24, 4) && *(u32 *)(mo + 0x24) == PROFILES_MENU; }
+#include "bfhash.h"
+/* Dec 8 (user: "add a rename, bind it to R", the profile's name): RENAME PROFILE. The game opens a profile's save by its NAME (XCreateSaveGame
+   0x2F3CBE: the folder is made from the name), names new ones itself (PLAYER001...; 0x6E310) and lists them with XFindFirst/NextSaveGame
+   (0x2F3FF1 / 0x2F40F8, name = wide text at find data +0x244). So a save keeps its real name on disk and loader\profile_names.txt
+   ("real|shown" lines) gives the name shown: the game's 10 calls of these four functions (and XDeleteSaveGame 0x2F3F21) go through
+   pn_* below, which swap shown -> real on the way in and real -> shown on the way out. A name shown earlier in this run (alias) still
+   leads to its save, for a game that still holds it. A new save whose name is the hidden real name of a renamed one gets another
+   real name. */
+#define PN_MAX 32
+typedef struct { char real[32], disp[32], alias[4][32]; } PName;
+static PName g_pn[PN_MAX]; static int g_pn_n = -1;
+static int pn_weq(const u16 *w, const char *a) { if (!w || !*a) return 0; int i = 0; for (; a[i]; i++) if (w[i] != (u8)a[i]) return 0; return w[i] == 0; }
+static int pn_seq(const char *x, const char *y) { while (*x && *x == *y) { x++; y++; } return *x == *y; }
+static void pn_cpy(char *d, const char *s0, int n) { int i = 0; for (; s0[i] && i < n - 1; i++) d[i] = s0[i]; d[i] = 0; }
+static void pn_load(void) {
+    if (g_pn_n >= 0) return; g_pn_n = 0;
+    HANDLE f = CreateFileA("profile_names.txt", 0x80000000, 1, 0, 3, 0x80, 0); if (f == (HANDLE)-1) return;
+    static char t[4096]; DWORD n = 0; ReadFile(f, t, sizeof t - 1, &n, 0); CloseHandle(f); t[n] = 0;
+    for (char *l = t; *l && g_pn_n < PN_MAX; ) { char *e = l; while (*e && *e != 13 && *e != 10) e++; char c = *e; *e = 0;
+        char *bar = l; while (*bar && *bar != '|') bar++;
+        if (*bar) { *bar = 0; PName *q = &g_pn[g_pn_n]; for (int i = 0; i < 4; i++) q->alias[i][0] = 0; pn_cpy(q->real, l, 32); pn_cpy(q->disp, bar + 1, 32); if (q->real[0] && q->disp[0]) g_pn_n++; }
+        l = c ? e + 1 : e; while (*l == 13 || *l == 10) l++; }
+    out("  [profiles] "); dec((u32)g_pn_n); out(" renamed profiles in profile_names.txt\r\n"); }
+static void pn_save(void) {
+    HANDLE f = CreateFileA("profile_names.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (f == (HANDLE)-1) { out("  [profiles] could not write profile_names.txt\r\n"); return; }
+    static char t[4096]; int q = 0;
+    for (int i = 0; i < g_pn_n; i++) { for (const char *c = g_pn[i].real; *c; c++) t[q++] = *c; t[q++] = '|'; for (const char *c = g_pn[i].disp; *c; c++) t[q++] = *c; t[q++] = 13; t[q++] = 10; }
+    DWORD w; WriteFile(f, t, (DWORD)q, &w, 0); CloseHandle(f); }
+static u16 g_pn_w[32];
+static const u16 *pn_wide(const char *a) { int i = 0; for (; a[i] && i < 31; i++) g_pn_w[i] = (u8)a[i]; g_pn_w[i] = 0; return g_pn_w; }
+static PName *pn_by_shown(const u16 *w) {   /* the entry whose shown name (or an earlier one this run) is w */
+    for (int i = 0; i < g_pn_n; i++) { if (pn_weq(w, g_pn[i].disp)) return &g_pn[i]; for (int k = 0; k < 4; k++) if (pn_weq(w, g_pn[i].alias[k])) return &g_pn[i]; } return 0; }
+typedef u32 (__stdcall *PnCreate)(const char *, const u16 *, u32, u32, char *, u32);
+typedef u32 (__stdcall *Pn2)(const void *, void *);
+__attribute__((used)) static u32 __stdcall pn_create(const char *root, const u16 *name, u32 how, u32 flags, char *path, u32 size) {
+    pn_load(); PnCreate real = (PnCreate)0x2F3CBE; PName *e = pn_by_shown(name);
+    { static u32 nl; if (nl++ < 40 && readable(name, 2)) { out("  [profiles] open save '"); for (int i = 0; i < 31 && name[i]; i++) { char c[2] = {(char)name[i], 0}; out(c); } out("' how "); dec(how); out(e ? " -> real " : " (as is)"); if (e) out(e->real); out("\r\n"); } }
+    if (e) { u32 r = real(root, pn_wide(e->real), how, flags, path, size); out("  [profiles] result "); hex(r); out("\r\n"); return r; }
+    int hidden = 0; for (int i = 0; i < g_pn_n; i++) if (pn_weq(name, g_pn[i].real)) hidden = 1;
+    if (hidden && how == 1 && g_pn_n < PN_MAX) {   /* a NEW save named like a renamed one's real name: it gets a real name of its own */
+        char nm[32]; int L = 0; while (L < 24 && name[L] && !(name[L] >= '0' && name[L] <= '9')) { nm[L] = (char)name[L]; L++; }
+        for (int n = 1; n < 1000; n++) { nm[L] = (char)('0' + n / 100); nm[L + 1] = (char)('0' + n / 10 % 10); nm[L + 2] = (char)('0' + n % 10); nm[L + 3] = 0;
+            int used = 0; for (int i = 0; i < g_pn_n; i++) if (pn_seq(nm, g_pn[i].real) || pn_seq(nm, g_pn[i].disp)) used = 1; if (used) continue;
+            u32 r = real(root, pn_wide(nm), how, flags, path, size); if (r == 0xB7) continue;
+            if (r == 0) { PName *q = &g_pn[g_pn_n++]; pn_cpy(q->real, nm, 32); for (int k = 0; k < 31 && name[k]; k++) q->disp[k] = (char)name[k], q->disp[k + 1] = 0; for (int k = 0; k < 4; k++) q->alias[k][0] = 0;
+                pn_save(); out("  [profiles] new save "); out(q->disp); out(" kept on disk as "); out(nm); out("\r\n"); }
+            return r; } }
+    { u32 r = real(root, name, how, flags, path, size); out("  [profiles] result "); hex(r); out("\r\n"); return r; } }
+__attribute__((used)) static u32 __stdcall pn_delete(const char *root, const u16 *name) {
+    pn_load(); PName *e = pn_by_shown(name); u32 r = ((Pn2)0x2F3F21)(root, e ? (void *)pn_wide(e->real) : (void *)name);
+    if (r == 0 && e) { out("  [profiles] deleted "); out(e->disp); out("\r\n"); *e = g_pn[--g_pn_n]; pn_save(); }
+    return r; }
+static void pn_shown(u8 *fd) {   /* find data: real name -> the name shown */
+    if (!fd || !readable(fd + 0x244, 64)) return; u16 *w = (u16 *)(fd + 0x244);
+    for (int i = 0; i < g_pn_n; i++) if (pn_weq(w, g_pn[i].real)) { int k = 0; for (; g_pn[i].disp[k] && k < 127; k++) w[k] = (u8)g_pn[i].disp[k]; w[k] = 0; return; } }
+__attribute__((used)) static u32 __stdcall pn_first(const char *root, u8 *fd) { pn_load(); u32 h = ((Pn2)0x2F3FF1)(root, fd); if (h != 0xFFFFFFFFu) pn_shown(fd); return h; }
+__attribute__((used)) static u32 __stdcall pn_next(u32 h, u8 *fd) { u32 r = ((Pn2)0x2F40F8)((void *)h, fd); if (r) pn_shown(fd); return r; }
+static void pn_hooks(void) {
+    static const struct { u32 at, to; void *fn; } c[10] = {
+        {0x7D508, 0x2F3CBE, pn_create}, {0x7D638, 0x2F3CBE, pn_create}, {0x7D778, 0x2F3CBE, pn_create}, {0x7DC3D, 0x2F3CBE, pn_create}, {0x7DFA1, 0x2F3CBE, pn_create},
+        {0x7F59B, 0x2F3CBE, pn_create}, {0x7E0CC, 0x2F3F21, pn_delete}, {0x7E1BD, 0x2F3F21, pn_delete}, {0x7AA1A, 0x2F3FF1, pn_first}, {0x7AA95, 0x2F40F8, pn_next}};
+    for (int i = 0; i < 10; i++) { u8 *p = (u8 *)c[i].at; if (p[0] != 0xE8 || (u32)(c[i].at + 5 + *(s32 *)(p + 1)) != c[i].to) { out("Profile names: call bytes differ, off\r\n"); return; } }
+    for (int i = 0; i < 10; i++) { u8 *p = (u8 *)c[i].at; *(s32 *)(p + 1) = (s32)((u32)c[i].fn - (c[i].at + 5)); }
+    out("Profile names: save calls go through profile_names.txt\r\n"); }
+/* the profiles on disk (folders of u:\ with a profile.xmb), real names from SaveMeta.xbx ("Name=..." in UTF-16) */
+typedef struct { DWORD attr; DWORD t[6]; DWORD hi, lo, r0, r1; char name[260]; char alt[14]; } PnFind;
+static char g_pn_dir[16][16];   /* pn_list: each profile's folder */
+static int pn_list(char real[][32], int max) {
+    IMP HANDLE WINAPI FindFirstFileA(const char *, void *); IMP BOOL WINAPI FindNextFileA(HANDLE, void *); IMP BOOL WINAPI FindClose(HANDLE);
+    static const char base[] = "xbox_hdd\\p1\\UDATA\\4d53001e\\"; PnFind fd; char p[300]; int n = 0, L = 0; while (base[L]) { p[L] = base[L]; L++; } p[L] = '*'; p[L + 1] = 0;
+    HANDLE h = FindFirstFileA(p, &fd); if (h == (HANDLE)-1) return 0;
+    do { if (!(fd.attr & 0x10) || fd.name[0] == '.') continue; int q = L; for (int i = 0; fd.name[i] && q < 250; i++) p[q++] = fd.name[i]; p[q++] = '\\';
+        const char *pm = "profile.xmb"; int q2 = q; for (int i = 0; pm[i]; i++) p[q2++] = pm[i]; p[q2] = 0; if (GetFileAttributesA(p) == 0xFFFFFFFF) continue;
+        const char *sm = "SaveMeta.xbx"; q2 = q; for (int i = 0; sm[i]; i++) p[q2++] = sm[i]; p[q2] = 0;
+        HANDLE f = CreateFileA(p, 0x80000000, 1, 0, 3, 0x80, 0); if (f == (HANDLE)-1) continue; u16 w[64]; DWORD rd = 0; ReadFile(f, w, sizeof w - 2, &rd, 0); CloseHandle(f); w[rd / 2] = 0;
+        int k = 0; while (w[k] && !(w[k] == '=' && k >= 4)) k++; if (!w[k]) continue; k++;
+        int j = 0; while (w[k] && w[k] != 13 && w[k] != 10 && j < 31) real[n][j++] = (char)w[k++]; real[n][j] = 0;
+        if (j && n < max) { int d = 0; for (; fd.name[d] && d < 15; d++) g_pn_dir[n][d] = fd.name[d]; g_pn_dir[n][d] = 0; n++; } } while (n < max && FindNextFileA(h, &fd));
+    FindClose(h); return n; }
+static const char *pn_disp(const char *real) { for (int i = 0; i < g_pn_n; i++) if (pn_seq(real, g_pn[i].real)) return g_pn[i].disp; return real; }
+static int pn_rename(const char *real, const char *nw) {   /* 0 = done, 1 = name taken */
+    char cur[16][32]; int n = pn_list(cur, 16);
+    for (int i = 0; i < n; i++) if (!pn_seq(cur[i], real) && (pn_seq(nw, pn_disp(cur[i])) || pn_seq(nw, cur[i]))) return 1;
+    PName *e = 0; for (int i = 0; i < g_pn_n; i++) if (pn_seq(real, g_pn[i].real)) e = &g_pn[i];
+    if (!e) { if (g_pn_n >= PN_MAX) return 1; e = &g_pn[g_pn_n++]; pn_cpy(e->real, real, 32); pn_cpy(e->disp, real, 32); for (int k = 0; k < 4; k++) e->alias[k][0] = 0; }
+    if (!pn_seq(e->disp, e->real)) { for (int k = 3; k > 0; k--) pn_cpy(e->alias[k], e->alias[k - 1], 32); pn_cpy(e->alias[0], e->disp, 32); }   /* the old shown name still leads here this run */
+    {   /* profile.xmb holds the profile's name as a length byte + UTF-16 (the first value); only those bytes change (no size or checksum) */
+        int di = -1; for (int i = 0; i < n; i++) if (pn_seq(cur[i], real)) di = i;
+        if (di >= 0) { char fp[96]; int q = 0; const char *b0 = "xbox_hdd\\p1\\UDATA\\4d53001e\\"; while (*b0) fp[q++] = *b0++; for (const char *c = g_pn_dir[di]; *c; c++) fp[q++] = *c;
+            const char *pm = "\\profile.xmb"; while (*pm) fp[q++] = *pm++; fp[q] = 0;
+            static u8 x[8192], y[8192]; DWORD rd = 0; HANDLE f = CreateFileA(fp, 0x80000000, 1, 0, 3, 0x80, 0);
+            if (f != (HANDLE)-1) { ReadFile(f, x, sizeof x, &rd, 0); CloseHandle(f);
+                const char *olds[3] = {e->disp, e->real, e->alias[0]}; int at = -1, ol = 0;
+                for (int o = 0; o < 3 && at < 0; o++) { const char *on = olds[o]; int L = 0; while (on[L]) L++; if (!L) continue;
+                    for (DWORD i = 0; i + 1 + 2 * L <= rd && at < 0; i++) { if (x[i] != 2 * L) continue; int ok = 1; for (int c = 0; c < L && ok; c++) ok = x[i + 1 + 2 * c] == (u8)on[c] && x[i + 2 + 2 * c] == 0; if (ok) { at = (int)i; ol = L; } } }
+                int L = 0; while (nw[L]) L++;
+                if (at >= 0 && rd >= 0x10 && x[0] == 'B' && x[1] == 'X') { DWORD m = 0; for (int i = 0; i < at; i++) y[m++] = x[i]; y[m++] = (u8)(2 * L); for (int c = 0; c < L; c++) { y[m++] = (u8)nw[c]; y[m++] = 0; }
+                    for (DWORD i = (DWORD)at + 1 + 2 * ol; i < rd; i++) y[m++] = x[i];
+                    if (*(u32 *)(y + 0xC)) { *(u32 *)(y + 0xC) = 0; *(u32 *)(y + 0xC) = bfh_hash(y, m); }   /* the file's checksum (game hash over the file, this field 0) */
+                    HANDLE g = CreateFileA(fp, 0x40000000, 0, 0, 2, 0x80, 0); if (g != (HANDLE)-1) { DWORD w; WriteFile(g, y, m, &w, 0); CloseHandle(g); out("  [profiles] profile.xmb name changed\r\n"); } }
+                else out("  [profiles] profile.xmb: name not found, left alone\r\n"); } } }
+    pn_cpy(e->disp, nw, 32);
+    out("  [profiles] "); out(real); out(" now shown as "); out(nw); out("\r\n");
+    if (pn_seq(e->disp, e->real)) { int z = 0; for (int k = 0; k < 4; k++) if (e->alias[k][0]) z = 1; if (!z) *e = g_pn[--g_pn_n]; }
+    pn_save(); return 0; }
+static void rn_screen(u16 *pb, u8 *an, XSTATE *s) {   /* R on the PROFILES screen: which profile (Left / Right), the new name (typed), Enter saves, Esc cancels */
+    static int open, need_release, cur, n, len, err; static char real[16][32], nm[16]; static u8 prev[256]; static u32 close_until;
+    u32 *ui = gpu_ui(); if (!ui) return; u32 now = GetTickCount();
+    if ((s32)(close_until - now) > 0) { *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; return; }
+    if (!profiles_menu()) { if (open) { open = 0; ui[28] = 0; } ui[39] = 0; return; }
+    ui[39] = open ? 0 : now | 1;   /* the viewer's "R  Rename" hint */
+    u8 down[256]; for (int k = 1; k < 256; k++) down[k] = (u8)key(k);
+    #define RN_PRESSED(k) (down[k] && !prev[k])
+    pn_load();
+    if (!open) { if (RN_PRESSED('R')) { n = pn_list(real, 16); if (n) { open = 1; need_release = 1; cur = 0; err = 0; len = 0; const char *d = pn_disp(real[0]); while (d[len] && len < 15) { nm[len] = d[len]; len++; } nm[len] = 0; out("  [profiles] rename opened\r\n"); }
+            else out("  [profiles] rename: no profiles found on disk\r\n"); } }
+    else {
+        int any = 0; for (int k = 1; k < 256; k++) if (down[k] && k != 0x10 && k != 0xA0 && k != 0xA1) any = 1;
+        if (need_release) { if (!any) need_release = 0; }
+        else { int shift = down[0x10] || down[0xA0] || down[0xA1], pick = -1;
+            for (int k = 1; k < 256; k++) if (RN_PRESSED(k)) { char c = 0;
+                if (k >= 'A' && k <= 'Z') c = (char)(shift ? k : k + 32); else if (k >= '0' && k <= '9') c = (char)k; else if (k >= 0x60 && k <= 0x69) c = (char)('0' + k - 0x60);
+                else if (k == 0x20) c = ' '; else if (k == 0xBD || k == 0x6D) c = shift && k == 0xBD ? '_' : '-'; else if (k == 0xBE || k == 0x6E) c = '.';
+                if (c) { if (len < 15 && !(c == ' ' && !len)) { nm[len++] = c; nm[len] = 0; err = 0; } }
+                else if (k == 0x08) { if (len) nm[--len] = 0; err = 0; }
+                else if (k == 0x25) pick = (cur + n - 1) % n; else if (k == 0x27) pick = (cur + 1) % n;
+                else if (k == 0x0D) { while (len && nm[len - 1] == ' ') nm[--len] = 0;
+                    if (!len) err = 2; else if (pn_seq(nm, pn_disp(real[cur]))) { open = 0; close_until = now + 200; }
+                    else if (pn_rename(real[cur], nm)) err = 1; else { open = 0; close_until = now + 200; err = 3; } }
+                else if (k == 0x1B) { open = 0; close_until = now + 200; out("  [profiles] rename cancelled\r\n"); } }
+            if (pick >= 0) { cur = pick; err = 0; len = 0; const char *d = pn_disp(real[cur]); while (d[len] && len < 15) { nm[len] = d[len]; len++; } nm[len] = 0; } }
+        *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; }
+    #undef RN_PRESSED
+    for (int k = 0; k < 256; k++) prev[k] = down[k];
+    if (open) { u8 t[32]; for (int i = 0; i < 32; i++) t[i] = 0; const char *d = pn_disp(real[cur]); for (int i = 0; i < 15 && d[i]; i++) t[i] = (u8)d[i]; for (int i = 0; i < len; i++) t[16 + i] = (u8)nm[i];
+        for (int i = 0; i < 8; i++) ui[30 + i] = (u32)t[i * 4] | (u32)t[i * 4 + 1] << 8 | (u32)t[i * 4 + 2] << 16 | (u32)t[i * 4 + 3] << 24;
+        ui[29] = (u32)cur | (u32)n << 8 | (u32)err << 16; ui[28] = now | 1; }
+    else ui[28] = 0; }
+/* Dec 8 (user: "make it real"): CHOOSE HERO sets this player's character the way the game's character picker does when a hero is accepted
+   (0xF2B14..0xF2B40): record byte 0 |= 0x10 | 0x08, +0x98 = hero (0 Tex, 1 Brutus, 2 Hawk, 3 Flint), +0x14 = its name hash (table of 0xEFAF0),
+   then the lobby object's vfunc 0x134(player), which passes the change on. Never only +0x98: the other PCs would not hear of it. */
+static int set_hero(u32 n, int h) {
+    static const u32 hash[4] = {0x0685B609u, 0xF50671E3u, 0x1B6990E7u, 0x03688869u};
+    if (h < 0 || h > 3) return 0; u8 *r = lobby_rec(n); if (!r) return 0;
+    u8 *top = *(u8 **)0x469B58; u8 *o = *(u8 **)(top + 8); u32 *vt = *(u32 **)o; if (!readable(vt + 0x134 / 4, 4)) return 0; u32 fn = vt[0x134 / 4]; if (fn < 0x10000 || fn > 0x400000) return 0;
+    r[0] |= 0x10; *(u32 *)(r + 0x98) = (u32)h; r[0] |= 0x08; *(u32 *)(r + 0x14) = hash[h];
+    ((void (__thiscall *)(void *, u32))fn)(o, n);
+    out("  [loadout] hero set to "); dec((u32)h); out(" for player "); dec(n); out("\r\n"); return 1; }
+static void class_screen(u16 *pb, u8 *an, XSTATE *s) {
+    static int open, sel, need_release, eh = -1, pick; static u8 prev[256]; static int pdir;   /* eh = the hero chosen in CHOOSE HERO (H), edited in EDIT CLASS (C); pick = CHOOSE HERO open */
+    u32 *ui = gpu_ui(); if (!ui) return; u32 now = GetTickCount();
+    u8 *mo = menu_top(); int lobby = mo && *(u32 *)(mo + 0x24) == LOBBY_MENU;
+    int hero = -1; u32 me = 0; if (lobby) for (u32 n = 1; n <= 8; n++) { u8 *r = lobby_rec(n); if (r && (r[0] & 1) && gt_player_local(n)) { u32 c = *(u32 *)(r + 0x98); if (c < 4) { hero = (int)c; me = n; } break; } }
+    if (!lobby || hero < 0) { if (open) { open = 0; lo_save(); } pick = 0; eh = -1; ui[20] = ui[27] = 0; return; }
+    if (eh < 0 || (!pick && !open && eh != hero)) eh = hero;   /* outside the panels it follows the game's own value */
+    lo_load();
+    u8 down[256]; for (int k = 1; k < 256; k++) down[k] = (u8)key(k);
+    #define LO_PRESSED(k) (down[k] && !prev[k])
+    static int hold; if (hold) { if (down[0x20] || down[0x1B]) { *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; } else hold = 0; }   /* the Space / Esc that closed CHOOSE HERO is not also the game's A / B */
+    if (pick) {   /* CHOOSE HERO: A / D the hero, Space = this hero (set in the game), Esc = keep the one you had */
+        int dir = down['A'] ? 3 : down['D'] ? 4 : 0;   /* Dec 8 (user): A / D switch the hero */
+        int ok = LO_PRESSED(0x20), cancel = LO_PRESSED(0x1B);
+        if (need_release) { if (!dir && !down['H'] && !down[0x20]) need_release = 0; dir = 0; ok = cancel = 0; }
+        if (dir && dir != pdir) eh = (eh + (dir == 4 ? 1 : 3)) & 3;
+        pdir = dir;
+        if (ok) { pick = 0; hold = 1; if (eh != hero && !set_hero(me, eh)) eh = hero; out("  [loadout] choose hero: confirmed\r\n"); }
+        else if (cancel) { pick = 0; hold = 1; eh = hero; out("  [loadout] choose hero: cancelled\r\n"); }
+        *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; }
+    else if (!open) { if (down[0x0D]) { *pb &= ~0x10; an[0] = 255; }   /* Dec 8 (user): Enter = ready (the game's A) in the lobby, not START */
+        if (LO_PRESSED('C')) { open = 1; sel = 0; need_release = 1; out("  [loadout] edit class opened\r\n"); }
+        else if (LO_PRESSED('H')) { pick = 1; need_release = 1; out("  [loadout] choose hero opened\r\n"); } }
+    else {
+        int dir = (*pb & 1) || s->ly > 16000 || down[0x26] || down['W'] ? 1 : (*pb & 2) || s->ly < -16000 || down[0x28] || down['S'] ? 2 : (*pb & 4) || s->lx < -16000 || down[0x25] || down['A'] ? 3 : (*pb & 8) || s->lx > 16000 || down[0x27] || down['D'] ? 4 : 0;
+        int done = LO_PRESSED('C') || LO_PRESSED(0x1B);
+        if (need_release) { if (!dir && !down['C']) need_release = 0; dir = 0; done = 0; }
+        if (dir && dir != pdir) {
+            if (dir == 1 || dir == 2) sel ^= 1;
+            else { int sl = eh == 2 ? sel ^ 1 : sel;   /* Hawk: the panel's PRIMARY row is her rifle, the game's second slot */
+                u32 m = g_lo_allow[eh][sl]; int k = g_lo[eh][sl] >= 0 ? g_lo[eh][sl] : g_lo_def[eh][sl];
+                for (int t = 0; t < 27; t++) { k = dir == 4 ? (k + 1) % 27 : (k + 26) % 27; if (m >> k & 1) break; }
+                g_lo[eh][sl] = k == g_lo_def[eh][sl] ? -1 : k; } }
+        pdir = dir;
+        if (done) { open = 0; lo_save(); out("  [loadout] edit class closed\r\n"); }
+        *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; }
+    #undef LO_PRESSED
+    for (int k = 0; k < 256; k++) prev[k] = down[k];
+    ui[26] = (u32)hero;   /* ui[26] = this PC's own hero */
+    ui[21] = (u32)eh; ui[22] = (u32)sel; { int s0 = eh == 2 ? 1 : 0; ui[23] = (u32)(g_lo[eh][s0] >= 0 ? g_lo[eh][s0] : g_lo_def[eh][s0]); ui[24] = (u32)(g_lo[eh][s0 ^ 1] >= 0 ? g_lo[eh][s0 ^ 1] : g_lo_def[eh][s0 ^ 1]); }   /* shown order: primary, secondary */
+    ui[25] = g_online; ui[20] = open ? (now | 1) : 0; ui[27] = pick ? (now | 1) : 0; }
+static void gt_screen(u16 *pb, u8 *an, XSTATE *s) {
+    static int open, need_release; static u8 prev[256]; static u32 close_until; static char keep[16]; static int keep_len;
+    u32 now = GetTickCount(); u32 *pd = gpu_ui(); if (!pd) return;
+    if (now < close_until) { *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; an[0] = 255; return; }   /* the A press that closes the panel */
+    u8 *mo = menu_top(); if (!mo || *(u32 *)(mo + 0x24) != GT_MENU) { if (open) { open = 0; pd[0] = 0; } return; }
+    gt_load();
+    if (!open) { open = 1; need_release = 1; keep_len = g_gt_len; for (int i = 0; i < 16; i++) keep[i] = g_gt[i]; out("  [gamertag] screen opened\r\n"); }
+    u8 down[256]; int any = 0; for (int k = 1; k < 256; k++) { down[k] = (u8)key(k); if (down[k] && k != 0x10 && k != 0xA0 && k != 0xA1 && k != 0x14) any = 1; }
+    if (need_release) { if (!any) need_release = 0; }
+    else {
+        #define GT_PRESSED(k) (down[k] && !prev[k])
+        int shift = down[0x10] || down[0xA0] || down[0xA1];
+        for (int k = 1; k < 256; k++) if (GT_PRESSED(k)) {
+            char c = 0;
+            if (k >= 'A' && k <= 'Z') c = (char)(shift ? k : k + 32);
+            else if (k >= '0' && k <= '9') c = (char)k; else if (k >= 0x60 && k <= 0x69) c = (char)('0' + k - 0x60);
+            else if (k == 0x20) c = ' '; else if (k == 0xBD || k == 0x6D) c = shift && k == 0xBD ? '_' : '-'; else if (k == 0xBE || k == 0x6E) c = '.';
+            if (c) { if (g_gt_len < 15 && !(c == ' ' && !g_gt_len)) { g_gt[g_gt_len++] = c; g_gt[g_gt_len] = 0; } }
+            else if (k == 0x08) { if (g_gt_len) g_gt[--g_gt_len] = 0; }
+            else if (k == 0x0D) { while (g_gt_len && g_gt[g_gt_len - 1] == ' ') g_gt[--g_gt_len] = 0; gt_save(); close_until = now + 150; }
+            else if (k == 0x1B) { g_gt_len = keep_len; for (int i = 0; i < 16; i++) g_gt[i] = keep[i]; close_until = now + 150; out("  [gamertag] closed without saving\r\n"); } }
+        #undef GT_PRESSED
+    }
+    for (int k = 0; k < 256; k++) prev[k] = down[k];
+    pd[1] = (u32)g_gt_len; for (int i = 0; i < 4; i++) { u32 v = 0; for (int b = 0; b < 4; b++) v |= (u32)(u8)g_gt[i * 4 + b] << (b * 8); pd[2 + i] = v; }
+    pd[0] = now | 1;
+    *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; }
 static void ms_screen(u16 *pb, u8 *an, XSTATE *s) {
     static int cur, open, dirty, closing, held_dir; static u32 close_until, t_press, t_rep, seq, t_dirty; static int need_release;
     u32 now = GetTickCount(); u32 *pd = gpu_pad(); if (!pd) return;
@@ -374,7 +774,7 @@ static u32 NTAPI XInputGetState_(u32 h, XSTATE *s) { sync_poll();
         if (key(0x88)) b |= 1; if (key(0x89)) b |= 2; if (key(0x8A)) an[0] = 255; if (key(0x8B)) an[1] = 255; if (kb_key(KB_Y)) an[3] = 255;
         {   /* X does both reload and pick up / use (the game picks up when the reticle's object can be). Reload presses X with that
                object hidden from the game, so it always reloads; Interact (E by default) presses X with it kept, and only when there is one */
-            int r = kb_key(KB_X), e = kb_key(KB_INTERACT) && interact_target(); if (r || e) an[2] = 255; g_x_src = r ? 1 : e ? 2 : 0; }
+            int r = kb_key(KB_X) && (play || !profiles_menu()), e = kb_key(KB_INTERACT) && (!play || interact_target());   /* Dec 8 (user): in the menus E is X, as their hints show (Edit profile) */ if (r || e) an[2] = 255; g_x_src = r ? 1 : e ? 2 : 0; }
         if (kb_key(KB_BLACK)) an[4] = 255; if (kb_key(KB_WHITE)) an[5] = 255; if (kb_key(KB_LT)) an[6] = 255; if (kb_key(KB_RT)) an[7] = 255;
         if (kb_key(KB_LEFT) || kb_key(KB_RIGHT)) s->lx = axis(kb_key(KB_LEFT), kb_key(KB_RIGHT)); if (kb_key(KB_FWD) || kb_key(KB_BACKW)) s->ly = axis(kb_key(KB_BACKW), kb_key(KB_FWD));
         if (key('J') || key('L')) s->rx = axis(key('J'), key('L')); if (key('I') || key('K')) s->ry = axis(key('K'), key('I'));
@@ -447,6 +847,10 @@ static u32 NTAPI XInputGetState_(u32 h, XSTATE *s) { sync_poll();
             int shooting = tshot && GetTickCount() - tshot < 500;
             { int lock_mode_ext(void); g_sprinting = kb_key(KB_SPRINT) && moving && !(g_mouse_on && g_aiming) && !shooting && !lock_mode_ext(); } } }   /* no sprint during a special (it shook the lock-on view) */
     ms_screen(&b, an, s);   /* Dec 2: the MOUSE SENSITIVITY screen */
+    gt_screen(&b, an, s);   /* Dec 6: the GAMER TAG screen */
+    lobby_feed();   /* Dec 7: the lobby roster */
+    class_screen(&b, an, s);   /* Dec 8: EDIT CLASS in the lobby */
+    rn_screen(&b, an, s);   /* Dec 8: RENAME PROFILE (R on the PROFILES screen) */
     kb_screen(&b, an, s);   /* Milestone 96: the KEY BINDINGS screen owns the keyboard while it is open */
     {   /* testing aid: while loader\auto_press.txt exists, START + A are tapped for 0.2 s every 4 s */
         static u32 t_chk, on; u32 t = GetTickCount();
@@ -2244,7 +2648,7 @@ static void pose_aim(u8 *bones, const float *right, float amount) {
     { extern u8 *g_gun_part; extern float g_gun_orig[12]; g_gun_part = gp; for (int r = 0; r < 3; r++) { g_gun_orig[r * 4] = GR[r * 3]; g_gun_orig[r * 4 + 1] = GR[r * 3 + 1]; g_gun_orig[r * 4 + 2] = GR[r * 3 + 2]; g_gun_orig[r * 4 + 3] = GT[r]; } } }
 /* the player's weapons, seen in Weapon_Update (0x22EE30); the one whose part is nearest the gun hand is in his hand */
 u8 *g_pweapons[4]; u8 *g_pbones;   /* the player's bone records (seen at the palette builder) */
-/* Milestone 95: the Razorback replaces the MK-ASLT (type name hash 0x0C3DB625). Probe: the type's fields */
+/* Dec 8 (user): the Razorback is OFF; razorback.txt turns it back on (model, stats, sounds, left hand). Milestone 95: the Razorback replaces the MK-ASLT (type name hash 0x0C3DB625). Probe: the type's fields */
 void razor_probe(u8 *w) {
     static u32 done[8], nd; u8 *t = readable(w + 0x228, 4) ? *(u8 **)(w + 0x228) : 0; if (!t || !readable(t, 0x400)) return;
     for (u32 k = 0; k < nd; k++) if (done[k] == (u32)t) return; if (nd < 8) done[nd++] = (u32)t;
@@ -2253,7 +2657,7 @@ void razor_probe(u8 *w) {
     out(" | float 48 at:"); for (u32 o = 0; o < 0x400; o += 4) if (*(float *)(t + o) == 48.0f) { out(" +"); hex(o); }
     out(" | CC "); fo(*(float *)(t + 0xCC)); out("D0 "); fo(*(float *)(t + 0xD0)); out("D8 "); fo(*(float *)(t + 0xD8)); out("DC "); dec(*(u32 *)(t + 0xDC)); out("\r\n"); }
 void razor_patch(u8 *w) {   /* the MK-ASLT's type (the only 48-round magazine): 30 rounds, 625 rpm (10.42 shots/s; the second rate scaled alike) */
-    static u32 off = 2; if (off == 2) off = fattr_cached("norazorback.txt") != 0xFFFFFFFF; if (off) return;
+    static u32 off = 2; if (off == 2) off = fattr_cached("razorback.txt") == 0xFFFFFFFF; if (off) return;
     u8 *t = readable(w + 0x228, 4) ? *(u8 **)(w + 0x228) : 0; if (!t || !readable(t, 0x100)) return;
     if (*(u32 *)(t + 0xE4) == 48 && *(float *)(t + 0xCC) > 7.9f && *(float *)(t + 0xCC) < 8.1f) { *(u32 *)(t + 0xE4) = 30; *(float *)(t + 0xCC) = 625.0f / 60.0f; *(float *)(t + 0xD0) = 6.0f * 625.0f / 480.0f;
         out("  [razor] MK-ASLT type "); hex((u32)t); out(" patched: 30 rounds, 625 rpm\r\n"); }
@@ -2428,7 +2832,7 @@ void pose_apply(u8 *bones) {
                 float WLv[3], WRv[3], SLv[3], ELv[3], *WL = 0, *WR = 0, *SL = 0, *EL = 0, *t;
                 if ((t = part_pos(bones, 56))) { for (int k = 0; k < 3; k++) WLv[k] = t[k]; WL = WLv; } if ((t = part_pos(bones, 57))) { for (int k = 0; k < 3; k++) WRv[k] = t[k]; WR = WRv; }
                 if ((t = part_pos(bones, 28))) { for (int k = 0; k < 3; k++) SLv[k] = t[k]; SL = SLv; } if ((t = part_pos(bones, 51))) { for (int k = 0; k < 3; k++) ELv[k] = t[k]; EL = ELv; }
-                if (rz && !done && (hb != 0 || hd2 != 0) && WL && WR && SL && EL && fattr_cached("norazorback.txt") == 0xFFFFFFFF) {
+                if (rz && !done && (hb != 0 || hd2 != 0) && WL && WR && SL && EL && fattr_cached("razorback.txt") != 0xFFFFFFFF) {
                     float d[3] = {WR[0] - WL[0], WR[1] - WL[1], WR[2] - WL[2]}, l = sqrt_(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
                     /* the hand is held at a fixed place on the gun: captured once in the rifle part's frame (+0x14 rotation rows, +0x38
                        position) while he stands calmly, then followed every frame, so the turn animations no longer move it */
@@ -2827,6 +3231,9 @@ void input_patch(void) {
     {   u8 *p = (u8 *)0x231868; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x230860) { *(s32 *)(p + 1) = (s32)((u32)hs_stub - (0x231868 + 5)); out("Hitscan aim hook: on\r\n"); } else out("Hitscan aim hook: bytes differ\r\n"); }
     {   u8 *p = (u8 *)0x12CA48; static const u8 e[9] = {0x8B, 0x4D, 0x08, 0xD9, 0x81, 0x78, 0x04, 0x00, 0x00}; int ok = 1; for (int k = 0; k < 9; k++) if (p[k] != e[k]) ok = 0;
         if (ok) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)sprint_stub - (0x12CA48 + 5); for (int k = 5; k < 9; k++) p[k] = 0x90; out("Sprint (Left Shift): on\r\n"); } }
+    gt_hooks();   /* Dec 6: the gamer tag */
+    lo_hooks();   /* Dec 8: edit class (starting weapons) */
+    pn_hooks();   /* Dec 8: renamed profiles (profile_names.txt) */
     if (fattr_cached("camxflog.txt") != 0xFFFFFFFF) { u8 *p = (u8 *)0x2338C0; if (p[0] == 0x53 && p[1] == 0x8B && p[2] == 0x4C && p[3] == 0x24 && p[4] == 0x10) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)mul_stub - (0x2338C0 + 5); g_xf_log = fattr_cached("camxflog.txt") != 0xFFFFFFFF; out("Camera transform hook: on\r\n"); } }
     out(fattr_cached("gamecamera.txt") == 0xFFFFFFFF ? "Camera: Division-style (gamecamera.txt for the game's own)\r\n" : "Camera: the game's own (gamecamera.txt)\r\n");
     if (fattr_cached("viewdump.txt") != 0xFFFFFFFF) { u8 *p = (u8 *)0x6C370; if (p[0] == 0xBA) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)view_stub - (0x6C370 + 5); g_view_dump = 1; } }

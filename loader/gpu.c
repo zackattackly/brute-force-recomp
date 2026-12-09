@@ -256,6 +256,7 @@ static u32 g_stat_t;
    at 0x371DD3 until GET moves) end at once; the 1 ms sleeps made the movie loop's timing jitter */
 IMP DWORD WINAPI GetCurrentProcessId(void);
 u32 *gpu_pad(void) { if (g_ringp && !g_ringp->pad[24]) g_ringp->pad[24] = GetCurrentProcessId(); return g_ringp ? g_ringp->pad : 0; }   /* heartbeats for the viewer's freeze probe: [20] canary, [21] ticker, [22] kernel calls */
+u32 *gpu_ui(void) { return g_ringp ? g_ringp->ui : 0; }   /* Dec 7: menu UI words (bfgl.h) */
 u32 gpu_vsync_count(void) { return g_ringp ? g_ringp->pad[9] : 0; }   /* the monitor's refreshes, counted by the viewer */
 /* Performance panel (F3 in the game window): once a second the loader's numbers go to RING pad[84..93]; the viewer adds its
    own and shows them (bfgl.c perf_draw). [84] game frames/s, [85] slowest game frame (0.1 ms), [86] game process CPU (0.1 %

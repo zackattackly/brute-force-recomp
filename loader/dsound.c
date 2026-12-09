@@ -251,7 +251,7 @@ static s16 *wav_load(const char *name, u32 *frames) {   /* 16-bit stereo 48 kHz 
     if (have < len) { DWORD r2 = 0; ReadFile(f, (u8 *)p + have, len - have, &r2, 0); }
     CloseHandle(f); *frames = len / 4; return p; }
 static void razor_snd_load(void) {
-    if (g_rz_snd != 2) return; g_rz_snd = GetFileAttributesA("norazorsound.txt") == 0xFFFFFFFF; if (!g_rz_snd) return;
+    if (g_rz_snd != 2) return; g_rz_snd = GetFileAttributesA("razorback.txt") != 0xFFFFFFFF && GetFileAttributesA("norazorsound.txt") == 0xFFFFFFFF; if (!g_rz_snd) return;
     u32 n = 0; s16 *s = wav_load("razor_shots.wav", &n);
     if (s && n > 48000) {   /* one shot: 0.370 s .. 0.670 s, 4 ms fade-in, fading out over the last 0.18 s, peak 0.9 */
         u32 a = 17760, len = 14400; if (a + len > n) len = n - a; g_rz_shot = HeapAlloc(GetProcessHeap(), 8, len * 4); s32 pk = 1;

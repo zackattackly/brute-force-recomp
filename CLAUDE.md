@@ -505,3 +505,17 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   ray steered to that character's facing + aim pitch (bray_wrap, all PCs: changes the steps). Zoom hint: input.c `zoom_hint` (current gun = [char +0x2E8] +0x164, type 0x14,
   zoom levels [+0x228] +0x16C, from 0x124840) -> RING pad[112] / pad[113] (key of KB_R3) -> bfgl.c `hint_draw` ("Press X to zoom", bottom middle, 3.5 s). nozoomhint.txt = off.
 - nettest.txt = solo missions with the online code, good for testing the picture alone. Delete it before a real match.
+
+### Co-op lobby and profiles (Dec 7-8, v0.123)
+- Lobby: roster on the right, lab scene with 4 podiums and the heroes (bfgl.c lab_*). Keys: H choose hero (A/D, Space, Esc), C edit class (offline
+  weapons only), Enter = ready. Change a lobby player's hero only with input.c set_hero (the game's accept steps).
+- The hero/gun models (loader\lobby\char*.bin, weapons.bin) come from the game's data: NEVER put them in the download. The installer builds them on
+  each PC from the player's own game: tools\make_lobby.py (11 archives: common, e01, e05..e40, m09_b - this order gives byte-identical files), run with
+  the official portable Python 3.15.2 from python.org (SHA-256 checked), stamp lobby\made_v1.txt (rename it to rebuild after a change). names.json /
+  enums.json stay out (game data): lobby_names.json = the 319 names the tools' code spells out; lobby_weapons.py also accepts object-type 20 (OT_WEAPON).
+  lobby\sockets.bin (our own hand measurements) is shipped.
+- Razorback off by default (razorback.txt = on); MK-ASLT back. This changes weapon stats online: all players need the same version.
+- Profiles: R on the PROFILES screen renames (input.c rn_screen; loader\profile_names.txt maps real save names to shown ones; save calls hooked).
+  profile.xmb holds the shown name, and its header +0xC is a checksum = the game's name hash (loader\bfhash.h) over the whole file with that field 0.
+  The bottom "New Profile" hint is off screen (kbmenu_patch.py); bfgl.c rn_hint_draw draws an R key cap + "Rename" there.
+- Text: key caps anti-aliased; the 3 font sheets (hashes 0x4FA6C9A6, 0xE9CD59C5, 0xF16D0ACD) rebuilt 4x sharp with mipmaps (font_build; nofontsharp.txt = off).

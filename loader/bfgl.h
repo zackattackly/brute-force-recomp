@@ -43,4 +43,8 @@ typedef struct {
     char info[256];                              /* the viewer's GL renderer string or error */
     unsigned pad[128];                           /* [96..107]: the lock's cover test (input.c / bfgl.c); [56]: the tick of the player's last hit (hit marker, Milestone 101);
                                                     [60..81]: the camera-collision probe (Milestone 102, input.c cam_probe_send) */
+    unsigned ui[256];                            /* Dec 7: menu UI (the pad is full; [84..93] = performance panel). [0..5] GAMER TAG screen (input.c gt_screen):
+                                                    [0] tick | 1 while open, [1] length, [2..5] characters. [16..] the lobby roster (input.c lobby_feed): [16] tick | 1
+                                                    while the lobby is open, [17] players, then 8 words a player from [32]: flags (1 joined, 0x20 ready, 0x100 this PC,
+                                                    0x200 host), console, character (0-3, 4 none), name (16 characters, 4 a word), spare */
 } RING;
