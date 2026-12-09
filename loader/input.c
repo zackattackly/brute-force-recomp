@@ -613,7 +613,7 @@ static int pn_rename(const char *real, const char *nw) {   /* 0 = done, 1 = name
 static void rn_screen(u16 *pb, u8 *an, XSTATE *s) {   /* R on the PROFILES screen: which profile (Left / Right), the new name (typed), Enter saves, Esc cancels */
     static int open, need_release, cur, n, len, err; static char real[16][32], nm[16]; static u8 prev[256]; static u32 close_until;
     u32 *ui = gpu_ui(); if (!ui) return; u32 now = GetTickCount();
-    if ((s32)(close_until - now) > 0) { *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; return; }
+    if (close_until && (s32)(close_until - now) > 0) { *pb = 0;   /* Dec 9: close_until starts at 0: unchecked, a PC up over 24.8 days lost ALL input (friend, v0.123) */ for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; return; }
     if (!profiles_menu()) { if (open) { open = 0; ui[28] = 0; } ui[39] = 0; return; }
     ui[39] = open ? 0 : now | 1;   /* the viewer's "R  Rename" hint */
     u8 down[256]; for (int k = 1; k < 256; k++) down[k] = (u8)key(k);

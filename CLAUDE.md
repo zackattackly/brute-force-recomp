@@ -249,7 +249,8 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   camera keeps its direction while Flint turns to it (g_hand_on; nohandover.txt). Log: [lockdrop], [lockgap]. (3) Rays are steered / logged only when
   weapon_owner() is the player (squad-mates within 3 m were steered). [lockray] misses print the target's distance, aim point offset and speed.
   HD MOVIES (Nov 28, user: "looks good"): all 40 Bink movies are 640x480 (the mission-start "flyover" M05_CS1 is one: a frame capture
-  showed no GPU draws). tools\hdmovies.py: ffmpeg decode -> Real-ESRGAN x4 (toolsealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
+  showed no GPU draws). tools\hdmovies.py: ffmpeg decode -> Real-ESRGAN x4 (tools
+ealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
   0.2 s/frame) -> 50/50 average (the user's pick: x4plus alone sharpens the source's stair-steps) -> 1920x1440 -> h264_nvenc ->
   loader\hdmovies\<name>.mp4 (git-ignored, never distributed; resumable; ~21 min and 25 MB for M05_CS1, ~31 h for all 59,903 frames).
   Playback: kernel2.c puts each opened .bik's name in RING pad[109..119] and bumps pad[108]; bfgl.c hd_movie_frame (from present_memory)
@@ -519,3 +520,5 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   profile.xmb holds the shown name, and its header +0xC is a checksum = the game's name hash (loader\bfhash.h) over the whole file with that field 0.
   The bottom "New Profile" hint is off screen (kbmenu_patch.py); bfgl.c rn_hint_draw draws an R key cap + "Rename" there.
 - Text: key caps anti-aliased; the 3 font sheets (hashes 0x4FA6C9A6, 0xE9CD59C5, 0xF16D0ACD) rebuilt 4x sharp with mipmaps (font_build; nofontsharp.txt = off).
+- v0.124 (Dec 9): friend had NO input at all on v0.123: rn_screen's close_until (0 at start) was compared signed against GetTickCount; on a PC up over
+  24.8 days that read as "closing" forever and wiped every key and button. Same trap as Milestone 100: test a timer for 0 first.
