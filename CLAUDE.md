@@ -535,3 +535,12 @@ ealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
 - v0.127 (Dec 9): two matches ended after 2-4 s Wi-Fi stalls on the user's side (relay ping 1.9 s). At match start (0x1EF613, state 5) the session object
   [net +0x10] +0x30 = 4000 ms is the silence after which a player is reported (0x2D2AC1 -> listeners' vfunc 4) and dropped; netsync.h net_patch makes it
   15000 (log "a silent player is dropped after 15 s"). Reading of the code, not yet confirmed by a stall in a real match. All players need it.
+- Direct connections (Dec 13, unpublished, will be v0.128): the relay is TCP, so one lost packet held every later one back ~200 ms (the 204 ms "longest"
+  waits in laggy matches; the user's line lost 2.5-11% past the router). loader\punch.h (part of bflist.c, read its header): STUN (Cloudflare + Google)
+  for the public address, an "announce" (ethertype 0x88B5, "BFHP") broadcast through the relay room every 2 s, UDP hole punching to the other player's
+  public + home address, then game frames to that console go straight over UDP with the previous 2 frames as spare copies (sequence numbers drop
+  duplicates). No direct path in 15 s = relay (retry 30 s); silent 1 s = back to the relay. No worker change. Panel: "DIRECT to the other PC ping N"
+  (BFNP state 2 -> net.c state 3). relay_log.txt: "hole punch: easy/hard", "direct connection to player ..:xx up / lost", "direct: sent, received,
+  saved by spare copies". nodirect.txt = relay only; punchloss.txt = test aid, drops 1 in 8 direct packets. Tested with two helpers on this PC in a
+  private room (scratchpad punchtest.ps1): up in ~1 s, all frames, 0 duplicates; with punchloss 124 lost packets covered in 30 s. The user's side: easy
+  router (same public port to 3 STUN servers, no shared ISP address). Not yet tested with two PCs; the friend's router is unknown.

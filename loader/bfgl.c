@@ -1877,6 +1877,7 @@ static void perf_render(const u32 *v) {   /* v: the numbers of this second (see 
         if (st == 0) { o = pf_str(t, "Online   off"); LINE(GR) }
         else if (st == 1) { o = pf_str(t, "Online   relay NOT connected"); LINE(R) }
         else if (st == 2) { o = pf_str(t, "Online   relay connected   ping "); o = pf_num(o, pg); o = pf_str(o, " ms"); LINE(pg > 200 ? R : pg > 100 ? Y : G) }
+        else if (pg) { o = pf_str(t, "Online   DIRECT to the other PC   ping "); o = pf_num(o, pg); o = pf_str(o, " ms"); LINE(pg > 200 ? R : pg > 100 ? Y : G) }   /* (relay helper hole punch, punch.h) */
         else { o = pf_str(t, "Online   direct (host / join)"); LINE(W) } }
     o = pf_str(t, "Network  sent "); o = pf_num(o, v[13]); o = pf_str(o, "/s   received "); o = pf_num(o, v[14]); o = pf_str(o, "/s   lost "); o = pf_num(o, v[15]); o = pf_str(o, "/s"); LINE(v[15] ? Y : W)
     o = pf_str(t, v[16] ? "Game numbers live" : "Game numbers not arriving (loader busy?)"); LINE(v[16] ? GR : Y)

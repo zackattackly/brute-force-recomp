@@ -79,6 +79,7 @@ static u32 WINAPI watchdog(void *unused) {
         u32 age = GetTickCount() - t0; if (t0 != told_t) { told_t = t0; told = 0; }
         if ((age > 15000 && told == 0) || (age > 60000 && told == 1)) { told++; char b[120], *w = b; put(&w, "still waiting at "); put(&w, s); put(&w, " after "); putn(&w, age / 1000); put(&w, " s"); *w = 0; logl(b); } }
     return 0; }
+#include "punch.h"
 static void *ws_connect(void) {
     /* every step has a time limit: on one PC the upgrade request was sent and no answer ever came (something between the
        PC and Cloudflare held it); with no receive limit the helper waited forever and never tried again */
@@ -105,8 +106,9 @@ static u32 WINAPI rx_thread(void *unused) {   /* relay -> loader */
         if (e || type == 4 /* close */) { wl(); if (g_ws == ws) { g_ws = 0; w_close(ws); logl("relay connection lost"); } wu(); continue; }
         if (type == 0 && n == 4 && b[8] == 'P' && b[9] == 'O' && b[10] == 'N' && b[11] == 'G') {   /* the answer to our round-trip test */
             if (!g_pong && g_ping_t) { g_pong = 1; char t[96], *w = t; put(&w, "relay round trip ok ("); putn(&w, GetTickCount() - g_ping_t); put(&w, " ms): data flows both ways"); *w = 0; logl(t); }
-            else if (g_pp_t) { u32 m[3] = {0x504E4642 /* "BFNP" */, pp_ms(), 1}; g_pp_t = 0; p_sendto(g_sock, m, 12, 0, &g_loader, sizeof g_loader); }   /* the game's performance panel: ping to the relay */
+            else if (g_pp_t) { u32 d = hp_best_rtt(), m[3] = {0x504E4642 /* "BFNP" */, d ? d : pp_ms(), d ? 2u : 1u};   /* 2 = a direct connection carries the game (its round trip) */ g_pp_t = 0; p_sendto(g_sock, m, 12, 0, &g_loader, sizeof g_loader); }   /* the game's performance panel: ping to the relay */
             continue; }
+        if (type == 0 && n >= 14 && hp_announce_in(b + 8, n)) continue;   /* a player's direct-connection addresses (punch.h), not for the game */
         if (type == 0 /* a whole binary message */ && n >= 14) { *(u32 *)b = 0x324E4642; *(u32 *)(b + 4) = g_room; p_sendto(g_sock, b, (int)n + 8, 0, &g_loader, sizeof g_loader); g_rx++; } }
     return 0; }
 static void relay_main(HANDLE parent, u32 room, u32 port) {
@@ -116,9 +118,10 @@ static void relay_main(HANDLE parent, u32 room, u32 port) {
     { int big = 1 << 20; static int (WINAPI *so)(u32, int, int, const void *, int); void *ws2 = LoadLibraryA("ws2_32.dll"); *(void **)&so = GetProcAddress(ws2, "setsockopt"); if (so) { so(s, 0xFFFF, 0x1002, &big, 4); so(s, 0xFFFF, 0x1001, &big, 4); } }
     { u32 one = 1; p_ioctlsocket(s, 0x8004667E /* FIONBIO */, &one); }   /* non-blocking: the loop below drains, then waits in select */
     g_sock = s; SIN ld = {2, bswap16((u16)port), 0x0100007F}; g_loader = ld;
+    hp_init();
     u32 tid; CreateThread(0, 0, rx_thread, 0, 0, &tid); CreateThread(0, 0, watchdog, 0, 0, &tid);
     static u8 b[2048]; u32 heard = GetTickCount(), tryat = heard, ka = 0, fails = 0;   /* (tryat = now, not 0: (int)(now - 0) is negative once a PC has been on for 24.8 days - it never tried to connect) */
-    logl("relay helper started (version 2026-11-19a)");
+    logl("relay helper started (version 2026-12-13a, direct connections)");
     for (;;) {
         if (parent && WaitForSingleObject(parent, 0) == 0) break;   /* the game ended */
         u32 now = GetTickCount();
@@ -129,19 +132,23 @@ static void relay_main(HANDLE parent, u32 room, u32 port) {
                    arrives (something between it and Cloudflare inspecting the traffic) shows no answer here */
                 static u8 ping[4] = {'P', 'I', 'N', 'G'}; g_pong = 0; g_ping_t = GetTickCount() | 1; wl(); if (g_ws) w_wsend((void *)g_ws, 0, ping, 4); wu(); }
             else { fails++; tryat = now + (fails < 5 ? 1000 : 5000); if (fails <= 3 || fails % 12 == 0) logl(g_fail[0] ? g_fail : "relay connect failed (retrying)"); } }
-        struct { u32 n; u32 s[1]; } rd = {1, {s}}; s32 tv[2] = {0, 50000};
+        struct { u32 n; u32 s[2]; } rd = {1, {s, g_ps}}; if (g_ps != 0xFFFFFFFF) rd.n = 2; s32 tv[2] = {0, 20000};
         if (p_select(0, &rd, 0, 0, tv) > 0) for (int k = 0; k < 64; k++) {
             SIN f; int fl = sizeof f; int n = p_recvfrom(s, b, sizeof b, 0, &f, &fl);
             if (n < 8 || *(u32 *)b != 0x324E4642) break;
             heard = GetTickCount();
+            if (n >= 8 + 14 && !g_mymac_ok) { cpy(g_mymac, b + 8 + 6, 6); g_mymac_ok = 1; }   /* our console's address: the sender of the game's frames */
+            if (n >= 8 + 14 && hp_send(b + 8, (u32)n - 8)) continue;   /* sent straight to that player's PC */
             if (n >= 8 + 14) { wl(); void *ws = (void *)g_ws; if (ws) { if (w_wsend(ws, 0 /* binary message */, b + 8, (u32)n - 8) == 0) g_tx++; else g_txerr++; } wu(); } }
+        if (g_ps != 0xFFFFFFFF) { u32 t = GetTickCount(); hp_recv(t); hp_tick(t);
+            static u32 ta; if (g_ws && g_pong && t - ta >= 2000) { ta = t; wl(); if (g_ws) hp_announce_out((void *)g_ws); wu(); } }
         if (g_ping_t && !g_pong && (s32)(GetTickCount() - g_ping_t) > 6000) {   /* (the time now: `now` was read before connecting) */ g_ping_t = 0; logl("relay round trip FAILED: no answer in 6 s - connected, but data does not get through (antivirus web protection, a VPN or a firewall?)"); }
         {   static u32 tst, lrx = 0xFFFFFFFF, ltx = 0xFFFFFFFF, lerr; if (now - tst > 30000) { tst = now;   /* every 30 s while the numbers change: game data to and from the relay */
-                if (g_rx != lrx || g_tx != ltx || g_txerr != lerr) { lrx = g_rx; ltx = g_tx; lerr = g_txerr; char t[120], *w = t; put(&w, "relay data: sent "); putn(&w, g_tx); put(&w, ", received "); putn(&w, g_rx);
-                    if (g_txerr) { put(&w, ", send errors "); putn(&w, g_txerr); } *w = 0; logl(t); } } }
+                static u32 ld; if (g_rx != lrx || g_tx != ltx || g_txerr != lerr || g_dtx + g_drx != ld) { ld = g_dtx + g_drx; lrx = g_rx; ltx = g_tx; lerr = g_txerr; char t[260], *w = t; put(&w, "relay data: sent "); putn(&w, g_tx); put(&w, ", received "); putn(&w, g_rx);
+                    if (g_txerr) { put(&w, ", send errors "); putn(&w, g_txerr); } if (g_ps != 0xFFFFFFFF) hp_stats(&w); *w = 0; logl(t); } } }
         {   static u32 tp; if (now - tp >= 2000) { tp = now;   /* every 2 s: a ping (answered by the relay) for the game's performance panel; not connected = report that */
                 if (g_ws && g_pong) { static u8 ping[4] = {'P', 'I', 'N', 'G'}; g_pp_t = GetTickCount() | 1; QueryPerformanceCounter(&g_pp_q); wl(); if (g_ws) w_wsend((void *)g_ws, 0, ping, 4); wu(); }
-                else { u32 m[3] = {0x504E4642, 0, 0}; p_sendto(g_sock, m, 12, 0, &g_loader, sizeof g_loader); } } }
+                else { u32 d = hp_best_rtt(), m[3] = {0x504E4642, d, d ? 2u : 0u}; p_sendto(g_sock, m, 12, 0, &g_loader, sizeof g_loader); } } }
         if (g_ws && now - ka > 20000) { ka = now; static u8 z[1]; wl(); if (g_ws) w_wsend((void *)g_ws, 0, z, 1); wu(); }   /* keep the connection warm */
     }
     /* no WebSocket close handshake: WinHttpWebSocketClose waits for the server's reply, which the receive thread would take

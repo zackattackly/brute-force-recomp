@@ -387,7 +387,7 @@ static void deliver_local(const u8 *f, u32 len) {
 void net_stats(u32 *sent, u32 *recv, u32 *drop, u32 *state, u32 *ping) {
     *sent = g_tx_frames; *recv = g_rx_frames; *drop = g_rx_drop; *ping = 0;
     if (g_on <= 0) *state = 0;
-    else if (g_relay) { u32 fresh = g_relay_heard && GetTickCount() - g_relay_heard < 6000; *state = (fresh && g_relay_up) ? 2 : 1; if (*state == 2) *ping = g_relay_rtt; }
+    else if (g_relay) { u32 fresh = g_relay_heard && GetTickCount() - g_relay_heard < 6000; *state = (fresh && g_relay_up) ? (g_relay_up == 2 ? 3 : 2) : 1;   /* 3: the relay helper's direct connection carries the game (punch.h) */ if (*state >= 2) *ping = g_relay_rtt; }
     else *state = 3; }
 u32 nic_rd(u32 off) {
     u32 v;
