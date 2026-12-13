@@ -544,3 +544,8 @@ ealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
   saved by spare copies". nodirect.txt = relay only; punchloss.txt = test aid, drops 1 in 8 direct packets. Tested with two helpers on this PC in a
   private room (scratchpad punchtest.ps1): up in ~1 s, all frames, 0 duplicates; with punchloss 124 lost packets covered in 30 s. The user's side: easy
   router (same public port to 3 STUN servers, no shared ISP address). Not yet tested with two PCs; the friend's router is unknown.
+- v0.128's first real use (Dec 13): the user's helper got a direct connection to another player (23 ms round trip, up 52 s in the lobby; no match data yet).
+- Crash Dec 13 (single player, m04_c, at 0x2CCC1D, about an hour in): an AI line-of-sight ray through the level's collision tree met a piece whose first word
+  (distance to its points) had been overwritten by 0x3DC2710C (0.0949). Writer NOT found: the full dump (%LOCALAPPDATA%\CrashDumps) has no pointer near
+  it in the loader's data. loader\ledge.h (v0.129) remembers and puts back such words and logs "[ledge]" with the words around: read that line to find
+  the writer. Repair logic tested on its own only; only the ray path is guarded, not the physics' other uses of the pieces.

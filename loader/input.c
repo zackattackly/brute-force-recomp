@@ -3076,6 +3076,7 @@ __attribute__((naked)) static void widen_old2(void) { __asm__ volatile(
 static void hit_note(u8 *w, u32 hit, u32 path);
 static u32 (__stdcall *g_bray)(u32, u32, u32, u32, u32, u32) = (u32 (__stdcall *)(u32, u32, u32, u32, u32, u32))0x230040;
 static u32 weapon_owner(u32 w);
+#include "ledge.h"
 u32 __stdcall bray_wrap(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5) {
     int mine_ = !g_online && g_player_char && weapon_owner(a0) == (u32)g_player_char;   /* Dec 2: a squad-mate within 3 m had his shots steered too */
     if (g_online && a3 > 0x10000 && readable((void *)a3, 12)) {   /* (no file switch: every PC must do the same) */   /* Dec 6: online, a zoomed player's ray follows the game's scope camera, ~110 mrad above the aim
@@ -3262,6 +3263,7 @@ void input_patch(void) {
         for (int i = 0; i < 2; i++) { u8 *p = (u8 *)as[i]; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x2250B0) { *(s32 *)(p + 1) = (s32)((u32)palloc_wrap - (as[i] + 5)); na++; } }
         { u8 *p = (u8 *)0x22F1F5; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x22BAC0) { *(s32 *)(p + 1) = (s32)((u32)pspawn_wrap - (0x22F1F5 + 5)); na += 10; } }
         out("Projectile owner hooks: "); dec(na); out(" (12 = all)\r\n"); }
+    ledge_patch();
     {   u8 *p = (u8 *)0x2309ED; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x230040) { *(s32 *)(p + 1) = (s32)((u32)bray_wrap - (0x2309ED + 5)); out("Hit marker hook: on\r\n"); } else out("Hit marker hook: bytes differ\r\n"); }
     {   u8 *p = (u8 *)0x2309CB; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x230400) { *(s32 *)(p + 1) = (s32)((u32)bray2_wrap - (0x2309CB + 5)); out("Hit marker hook 2: on\r\n"); } else out("Hit marker hook 2: bytes differ\r\n"); }
     {   u8 *p = (u8 *)0x231868; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x230860) { *(s32 *)(p + 1) = (s32)((u32)hs_stub - (0x231868 + 5)); out("Hitscan aim hook: on\r\n"); } else out("Hitscan aim hook: bytes differ\r\n"); }
