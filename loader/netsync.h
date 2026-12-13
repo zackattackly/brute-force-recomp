@@ -185,8 +185,24 @@ __attribute__((naked)) static void send_stub(void) { __asm__ volatile("pushal\n\
    Back down by 2 after a minute in which nobody waited for this PC. */
 static u32 g_nw_big, g_pw_t;
 static u32 net_waiting(void) { u32 now = GetTickCount(); return (g_nw_big && now - g_nw_big < 1500) || (g_nw_start && now - g_nw_start >= 32) ? 0x80 : 0; }
-void net_peer_wait(void) { u32 now = GetTickCount(); g_pw_t = now; if (g_nd < 20 && now - g_nd_t > 2000) { g_nd += 2; g_nd_t = now; out("  [sync] another PC waited for this one's inputs: they now go "); dec(g_nd); out(" steps ahead\r\n"); } }
-static void delay_start(u8 *net) { g_nd = net_host(net) ? 8 : 10; g_nd_low = 10; g_nd_last = 0; g_nw_n = g_nw_ms = g_nw_max = g_nw_t = g_nw_start = g_nw_prev = 0; g_nw_big = g_pw_t = 0; g_nd_t = GetTickCount(); g_nav_min = 99; }
+/* Dec 13 (user, after the first match over a direct connection: guns, bullets and walking lag behind the aim): the delay was 8-20 steps, 11 on average (190 ms), at 23 ms
+   round trip; every short wait took it up 2 and it came down 2 a minute. Over a direct connection (net_direct_rtt, under 60 ms) it now goes down a step every 3 s, to 5 (host) or
+   8 (joined: its inputs go to the host and back), while nobody waited for 6 s and, on the host, 4 or more steps always lay ready; it goes up only for the second wait in 10 s
+   and does not go below that again for a minute. Chosen with a simulation of two PCs (lower for the joined PC made the host wait). Relay: as before. Each PC decides for itself
+   (the steps do not change), so it works with a v0.129 partner. olddelay.txt = the old way. */
+u32 net_direct_rtt(void); static u32 g_dl_ep, g_dl_hold, g_dl_hold_t, g_dl_t, g_dl_min = 99, g_dl_seen; static int g_dl_host;
+static int delay_direct(void) { u32 r = net_direct_rtt(); return r && r < 60 && fattr_cached("olddelay.txt") == 0xFFFFFFFF; }
+static void delay_up(u32 now, u32 by, const char *why) {   /* someone waited: up for the second separate wait within 10 s */
+    static u32 seen; if (g_dl_seen) { u32 q = now - seen; seen = now; if (q < 2000) return; } seen = now; g_dl_seen = 1;   /* (a wait is told for 1.5 s: one wait) */
+    u32 last = g_dl_ep; g_dl_ep = now | 1; if (!last || (s32)(now - last) > 10000 || g_nd >= 20) return;
+    g_nd += by; if (g_nd > 20) g_nd = 20; g_dl_hold = g_nd; g_dl_hold_t = now; g_nd_t = now; out("  [sync] "); out(why); out(": inputs now go "); dec(g_nd); out(" steps ahead (direct)\r\n"); }
+static void delay_down(u32 now, u32 av) {
+    if (g_step() > 60 && av < g_dl_min) g_dl_min = av; if ((s32)(now - g_dl_t) < 3000) return;
+    u32 m = g_dl_min, fl = g_dl_host ? 5 : 8; g_dl_min = 99; g_dl_t = now; if (g_dl_hold && (s32)(now - g_dl_hold_t) < 60000 && g_dl_hold > fl) fl = g_dl_hold;
+    if (g_nd <= fl || g_step() < 120 || (g_dl_ep && (s32)(now - g_dl_ep) < 6000) || (g_pw_t && (s32)(now - g_pw_t) < 6000) || (g_dl_host && m < 4)) return;
+    g_nd--; g_nd_t = now; static u32 nl; if (nl++ < 60) { out("  [sync] direct connection: inputs now go "); dec(g_nd); out(" steps ahead\r\n"); } }
+void net_peer_wait(void) { u32 now = GetTickCount(); g_pw_t = now; if (delay_direct()) { delay_up(now, g_dl_host ? 1 : 2, "another PC waited"); return; } if (g_nd < 20 && now - g_nd_t > 2000) { g_nd += 2; g_nd_t = now; out("  [sync] another PC waited for this one's inputs: they now go "); dec(g_nd); out(" steps ahead\r\n"); } }
+static void delay_start(u8 *net) { g_nd = net_host(net) ? 8 : 10; g_nd_low = 10; g_nd_last = 0; g_nw_n = g_nw_ms = g_nw_max = g_nw_t = g_nw_start = g_nw_prev = 0; g_nw_big = g_pw_t = 0; g_nd_t = GetTickCount(); g_nav_min = 99; g_dl_host = net_host(net); g_dl_ep = g_dl_hold = g_dl_hold_t = g_dl_seen = 0; g_dl_min = 99; g_dl_t = g_nd_t; }
 u32 steps_to_run(u8 *net, u32 want, u32 n) {   /* after the game's own choice (0x1EC680): n of the `want` steps that are due */
     if (*(u32 *)(net + 0x1C) != 5 || (s32)want <= 0) return n;
     u32 av; { u32 b = (u32)net; __asm__ volatile("movl $0x1EC790, %%eax\n\t call *%%eax" : "=a"(av), "+b"(b) : : "ecx", "edx", "memory", "cc"); }
@@ -194,9 +210,10 @@ u32 steps_to_run(u8 *net, u32 want, u32 n) {   /* after the game's own choice (0
     if (!host && n == want + 1 && av <= want + 4) n = want;   /* the game ran faster as soon as two inputs were waiting: keep them, they cover the next delay */
     if (!n) { if (!g_nw_start) g_nw_start = now; return n; }
     if (g_nw_start) { u32 w = now - g_nw_start; g_nw_start = 0; if (w >= 16 && g_step() > 60) { g_nw_n++; g_nw_ms += w; if (w > g_nw_max) g_nw_max = w;
-            if (w >= 32) g_nw_big = now;   /* (GetTickCount counts in 16 ms: a shorter one may be under a millisecond) */
+            if (w >= 32) { g_nw_big = now; if (host && delay_direct()) delay_up(now, 1, "this PC waited"); }   /* (GetTickCount counts in 16 ms: a shorter one may be under a millisecond) */
             g_nw_t = now; } }
-    { u32 base = host ? 8 : 10; if (g_nd > base && now - g_nd_t > 60000 && now - g_pw_t > 60000) { g_nd -= 2; g_nd_t = now; out("  [sync] a minute without the others waiting: inputs now go "); dec(g_nd); out(" steps ahead\r\n"); } }
+    if (delay_direct()) delay_down(now, av);
+    else { u32 base = host ? 8 : 10; if (g_nd < base) g_nd = base; if (g_nd > base && now - g_nd_t > 60000 && now - g_pw_t > 60000) { g_nd -= 2; g_nd_t = now; out("  [sync] a minute without the others waiting: inputs now go "); dec(g_nd); out(" steps ahead\r\n"); } }
     return n; }
 __attribute__((naked)) static void steps_stub(void) { __asm__ volatile(   /* in: eax = net, [esp+4] = steps due (removed by the callee); out: eax */
     "pushl %ebx\n\t pushl %eax\n\t movl 12(%esp), %ebx\n\t pushl %ebx\n\t movl $0x1EC680, %ecx\n\t call *%ecx\n\t"

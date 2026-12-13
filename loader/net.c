@@ -382,6 +382,8 @@ static void deliver_local(const u8 *f, u32 len) {
     frame_log("received", f, len); lock(); rx_frame(f, len); unlock();
 }
 
+/* the round trip (ms, at least 1) while a direct connection carries the game (punch.h), else 0: netsync.h keeps the input delay shorter then */
+u32 net_direct_rtt(void) { return g_relay && g_relay_heard && (s32)(GetTickCount() - g_relay_heard) < 6000 && g_relay_up == 2 ? (g_relay_rtt ? g_relay_rtt : 1) : 0; }
 /* performance panel (gpu.c perf_sample): totals so far and the relay state: 0 no online play, 1 relay not connected,
    2 relay connected (ping = round trip to the relay, ms), 3 direct play (host / join) */
 void net_stats(u32 *sent, u32 *recv, u32 *drop, u32 *state, u32 *ping) {

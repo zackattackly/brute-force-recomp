@@ -549,3 +549,8 @@ ealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
   (distance to its points) had been overwritten by 0x3DC2710C (0.0949). Writer NOT found: the full dump (%LOCALAPPDATA%\CrashDumps) has no pointer near
   it in the loader's data. loader\ledge.h (v0.129) remembers and puts back such words and logs "[ledge]" with the words around: read that line to find
   the writer. Repair logic tested on its own only; only the ray path is guarded, not the physics' other uses of the pieces.
+- First match over a direct connection (Dec 13, v0.129, user host): 34 minutes, 23 ms median ping, 58.7 fps average, 626 frames saved by spare copies, same world to the end
+  over several chapters; the friend left on purpose. User: "guns and bullets are lagging a bit behind the actual aim and the characters feel like they slide a bit when
+  changing direction". Cause found by the log: the host's input delay averaged 11 steps (190 ms), up to 20, ratcheting up after each short wait. v0.130, not yet
+  played: `delay_direct` in netsync.h (floors 5 host / 8 joined, only over a direct connection under 60 ms; olddelay.txt = old). Chosen with a simulation of two PCs.
+  If guns still trail after that, look at the picture's own lead (pic_body) next. Say in chat before closing the game for a build.
