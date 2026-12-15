@@ -421,7 +421,7 @@ static void gt_hooks(void) {
    While this PC's WAITING FOR PEERS screen (0xE3366B5D, the co-op lobby) is open, each session player's record (the game's own, the same on
    every PC: [[0x469B58] + 8] vfunc 0x130 (n), n = 1..8) goes to RING ui[16..] for the viewer (bfgl.c roster_draw). Record: +0 flags (1 joined,
    0x20 ready = accepted his profile and character: the host's launch waits for every joined player to be ready, 0xF2C60), +8 console (0 = the
-   host's), +0x18 name, +0x98 character (4 none). This PC's own players show the gamer tag. */
+   host's), +0x10 character (name hash), +0x18 name, +0x98 team (4 none; Dec 14: taken for the hero before). Code: lobby.h. This PC's own players show the gamer tag. */
 #define LOBBY_MENU 0xE3366B5Du
 static u8 *lobby_rec(u32 n) {
     u8 *top = *(u8 **)0x469B58; if (!top || !readable(top + 8, 4)) return 0; u8 *o = *(u8 **)(top + 8); if (!o || !readable(o, 4)) return 0;
@@ -430,26 +430,6 @@ static u8 *lobby_rec(u32 n) {
 /* the 27 player weapons (mk_aslt, lshot_75, kman_auto, pu_cutter, therm_sweeper: names of ours, the game only has their hashes) (names and their hashes, as in the object types) */
 static const u32 g_wpn_hash[27] = {0xe671e0f8, 0x0a6efa4f, 0xf9d9c089, 0xfc8af8aa, 0xe93533d1, 0xeae7f2e3, 0x08ae4782, 0x1545a4e4, 0xea241276, 0xe9be70f0, 0x197bfb0e, 0x1c8e42e0, 0x054f7143, 0xfa1e9bc8, 0xffee5e70, 0xfa9e169d, 0x0c3db625, 0xf14691fc, 0x096d03f6, 0xe5721941, 0xed3f6b0c, 0x16c52387, 0x1b0310e6, 0x13961ba4, 0x0629d0df, 0x160ad066, 0x0781db47};
 static const char *const g_wpn_name[27] = {"bio_pistol", "laser_pistol", "particle_pistol", "sonic_pistol", "standard_pistol", "kman_auto", "bio_rifle", "cutter_rifle", "energy_rifle", "grenade_rifle", "laser_rifle", "particle_rifle", "rail_rifle", "sonic_rifle", "standard_rifle", "standard_shotgun", "mk_aslt", "lshot_75", "bio_cannon", "laser_cannon", "missile_cannon", "particle_cannon", "rail_cannon", "sonic_cannon", "standard_cannon", "pu_cutter", "therm_sweeper"};
-static void lobby_feed(void) {
-    u32 *ui = gpu_ui(); if (!ui) return; u32 now = GetTickCount();
-    if (!menu_is_open(LOBBY_MENU)) { ui[16] = 0; return; }
-    gt_load(); u32 cnt = 0; static u32 seen[8];
-    for (u32 n = 1; n <= 8; n++) {
-        u32 *w = ui + 32 + (n - 1) * 8; for (int k = 0; k < 8; k++) w[k] = 0;
-        u8 *r = lobby_rec(n); if (!r || !(r[0] & 1)) { seen[n - 1] = 0; continue; }
-        u32 con = *(u32 *)(r + 8), ch = *(u32 *)(r + 0x98), fl = r[0] & 0xFF; int loc = gt_player_local(n);
-        if (loc) fl |= 0x100; if (con == 0) fl |= 0x200;
-        char nm[17]; int L = 0;
-        if (loc && g_gt_len) for (; L < g_gt_len; L++) nm[L] = g_gt[L];
-        else { u16 *t = (u16 *)(r + 0x18); for (; L < 16 && t[L]; L++) nm[L] = t[L] < 0x80 ? (char)t[L] : '?'; }
-        if (!L) { const char *d = "PLAYER "; for (; d[L]; L++) nm[L] = d[L]; nm[L++] = (char)('0' + n); }
-        for (; L < 16; L++) nm[L] = 0;
-        w[0] = fl; w[1] = con; w[2] = ch; for (int i = 0; i < 4; i++) { u32 v = 0; for (int b = 0; b < 4; b++) v |= (u32)(u8)nm[i * 4 + b] << (b * 8); w[3 + i] = v; }
-        cnt++;
-        u32 sig = fl << 16 ^ con << 8 ^ ch; if (sig != seen[n - 1]) { seen[n - 1] = sig; out("  [lobby] player "); dec(n); out(": "); out(nm[0] ? nm : "?"); out(" flags "); hex(fl); out(" console "); dec(con); out(" character "); dec(ch); out("\r\n"); } }
-    { u8 *mt = menu_top(); u32 top = mt ? *(u32 *)(mt + 0x24) : 0; static u32 last_top; ui[18] = top;   /* Dec 7: the menu on top (the viewer hides the lab while another one is) */
-      if (top != last_top) { last_top = top; out("  [lobby] top menu "); hex(top); out("\r\n"); } }
-    ui[17] = cnt; ui[16] = now | 1; }
 /* Dec 7-8 (lobby stage 3): EDIT CLASS - each hero's two starting weapons, chosen from the weapon types the hero may carry (the game's own
    limit-weapon rules: Tex rifle/cannon + rifle/cannon, Brutus rifle + rifle/cannon, Hawk pistol + rifle, Flint rifle + pistol).
    Where: when a mission sets up the squad, 0x884B0 copies the hero type's weapons (type +0x2D4 / +0x2D8, name hashes) into the squad
@@ -643,93 +623,8 @@ static void rn_screen(u16 *pb, u8 *an, XSTATE *s) {   /* R on the PROFILES scree
         for (int i = 0; i < 8; i++) ui[30 + i] = (u32)t[i * 4] | (u32)t[i * 4 + 1] << 8 | (u32)t[i * 4 + 2] << 16 | (u32)t[i * 4 + 3] << 24;
         ui[29] = (u32)cur | (u32)n << 8 | (u32)err << 16; ui[28] = now | 1; }
     else ui[28] = 0; }
-/* Dec 8 (user: "make it real"): CHOOSE HERO sets this player's character the way the game's character picker does when a hero is accepted
-   (0xF2B14..0xF2B40): record byte 0 |= 0x10 | 0x08, +0x98 = hero (0 Tex, 1 Brutus, 2 Hawk, 3 Flint), +0x14 = its name hash (table of 0xEFAF0),
-   then the lobby object's vfunc 0x134(player), which passes the change on. Never only +0x98: the other PCs would not hear of it. */
-static int set_hero(u32 n, int h) {
-    static const u32 hash[4] = {0x0685B609u, 0xF50671E3u, 0x1B6990E7u, 0x03688869u};
-    if (h < 0 || h > 3) return 0; u8 *r = lobby_rec(n); if (!r) return 0;
-    u8 *top = *(u8 **)0x469B58; u8 *o = *(u8 **)(top + 8); u32 *vt = *(u32 **)o; if (!readable(vt + 0x134 / 4, 4)) return 0; u32 fn = vt[0x134 / 4]; if (fn < 0x10000 || fn > 0x400000) return 0;
-    r[0] |= 0x10; *(u32 *)(r + 0x98) = (u32)h; r[0] |= 0x08; *(u32 *)(r + 0x14) = hash[h];
-    ((void (__thiscall *)(void *, u32))fn)(o, n);
-    out("  [loadout] hero set to "); dec((u32)h); out(" for player "); dec(n); out("\r\n"); return 1; }
-/* Dec 9 (user: "make it so we cant ready up until we pick a hero and give us a prompt saying so"; the friend was also Tex beside the host's Tex):
-   a hero counts as taken when a READY player on another console holds it (every record starts as Tex, so an unready one says nothing).
-   Ready (A / Enter / START) in the lobby is held back until CHOOSE HERO was confirmed this lobby visit with a hero nobody ready has. */
-static int hero_taken(int h, u32 me) {
-    for (u32 n = 1; n <= 8; n++) { if (n == me) continue; u8 *r = lobby_rec(n); if (r && (r[0] & 1) && (r[0] & 0x20) && !gt_player_local(n) && *(u32 *)(r + 0x98) == (u32)h) return 1; }
-    return 0; }
-/* The game's own SELECT CHARACTER screen (0xEBAD668D) comes after a joining player readies: it is accepted at once with the hero chosen in
-   the lobby. Its list (child 0x17E9B6BD of menu +0x74..+0x78) holds items whose +0x24 is the hero's name hash; +0x70 = the chosen item (0xF2A30). */
 #define SELCHAR_MENU 0xEBAD668Du
-static void sc_auto(u8 *mo, int h, u16 *pb, u8 *an) {
-    static const u32 hash[4] = {0x0685B609u, 0xF50671E3u, 0x1B6990E7u, 0x03688869u};
-    static u8 *last; static u32 t0; static int logged; u32 now = GetTickCount();
-    if (h < 0 || h > 3 || !readable(mo + 0x74, 8)) return;
-    if (mo != last) { last = mo; t0 = now; logged = 0; }
-    u8 **b = *(u8 ***)(mo + 0x74), **e = *(u8 ***)(mo + 0x78); u8 *c = 0;
-    if (!b || e < b || e - b > 32 || !readable(b, (u32)((e - b) * 4) + 4)) return;
-    for (u8 **q = b; q < e; q++) if (*q && readable(*q, 0x74) && *(u32 *)(*q + 0x24) == 0x17E9B6BDu) { c = *q; break; }
-    if (!c) return;
-    u8 **ib = *(u8 ***)(c + 0x64), **ie = *(u8 ***)(c + 0x68); int idx = -1;
-    if (!ib || ie < ib || ie - ib > 16 || !readable(ib, (u32)((ie - ib) * 4) + 4)) return;
-    for (int i = 0; ib + i < ie; i++) if (ib[i] && readable(ib[i] + 0x24, 4) && *(u32 *)(ib[i] + 0x24) == hash[h]) { idx = i; break; }
-    if (idx < 0) return;
-    *(s32 *)(c + 0x70) = idx;
-    u32 el = now - t0; *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0;
-    if (el >= 120 && el < 300) an[0] = 255;   /* released first, then the A that accepts it */
-    if (!logged) { logged = 1; out("  [loadout] game's select character: accepted hero "); dec((u32)h); out("\r\n"); } }
-static void class_screen(u16 *pb, u8 *an, XSTATE *s) {
-    static int open, sel, need_release, eh = -1, pick; static u8 prev[256]; static int pdir;   /* eh = the hero chosen in CHOOSE HERO (H), edited in EDIT CLASS (C); pick = CHOOSE HERO open */
-    static int picked, my_hero = -1; static u32 tried;   /* picked: CHOOSE HERO confirmed during this lobby visit; my_hero: the hero then; tried: a ready press held back */
-    u32 *ui = gpu_ui(); if (!ui) return; u32 now = GetTickCount();
-    u8 *mo = menu_top(); int lobby = mo && *(u32 *)(mo + 0x24) == LOBBY_MENU;
-    if (!menu_is_open(LOBBY_MENU)) { picked = 0; my_hero = -1; }
-    else if (mo && *(u32 *)(mo + 0x24) == SELCHAR_MENU && picked) sc_auto(mo, my_hero, pb, an);
-    int hero = -1; u32 me = 0; if (lobby) for (u32 n = 1; n <= 8; n++) { u8 *r = lobby_rec(n); if (r && (r[0] & 1) && gt_player_local(n)) { u32 c = *(u32 *)(r + 0x98); if (c < 4) { hero = (int)c; me = n; } break; } }
-    if (!lobby || hero < 0) { if (open) { open = 0; lo_save(); } pick = 0; eh = -1; ui[20] = ui[27] = 0; ui[19] = 0; return; }
-    if (eh < 0 || (!pick && !open && eh != hero)) eh = hero;   /* outside the panels it follows the game's own value */
-    lo_load();
-    u8 down[256]; for (int k = 1; k < 256; k++) down[k] = (u8)key(k);
-    #define LO_PRESSED(k) (down[k] && !prev[k])
-    static int hold; if (hold) { if (down[0x20] || down[0x1B]) { *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; } else hold = 0; }   /* the Space / Esc that closed CHOOSE HERO is not also the game's A / B */
-    if (pick) {   /* CHOOSE HERO: A / D the hero, Space = this hero (set in the game), Esc = keep the one you had */
-        int dir = down['A'] ? 3 : down['D'] ? 4 : 0;   /* Dec 8 (user): A / D switch the hero */
-        int ok = LO_PRESSED(0x20), cancel = LO_PRESSED(0x1B);
-        if (need_release) { if (!dir && !down['H'] && !down[0x20]) need_release = 0; dir = 0; ok = cancel = 0; }
-        if (dir && dir != pdir) { for (int t = 0; t < 4; t++) { eh = (eh + (dir == 4 ? 1 : 3)) & 3; if (!hero_taken(eh, me)) break; } }   /* Dec 9: heroes a ready player holds are skipped */
-        else if (hero_taken(eh, me)) { for (int t = 0; t < 4; t++) { eh = (eh + 1) & 3; if (!hero_taken(eh, me)) break; } }
-        pdir = dir;
-        if (ok && hero_taken(eh, me)) ok = 0;
-        if (ok) { pick = 0; hold = 1; if (eh != hero && !set_hero(me, eh)) eh = hero; else { picked = 1; my_hero = eh; } out("  [loadout] choose hero: confirmed\r\n"); }
-        else if (cancel) { pick = 0; hold = 1; eh = hero; out("  [loadout] choose hero: cancelled\r\n"); }
-        *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; }
-    else if (!open) { if (down[0x0D]) { *pb &= ~0x10; an[0] = 255; }   /* Dec 8 (user): Enter = ready (the game's A) in the lobby, not START */
-        if ((!picked || hero != my_hero || hero_taken(hero, me)) && (an[0] || (*pb & 0x10))) {   /* Dec 9: no ready before a hero is picked */
-            if (!tried || (s32)(now - tried) > 1000) out("  [loadout] ready held back: no hero picked yet\r\n");
-            tried = now; an[0] = 0; *pb &= ~0x10; }
-        if (LO_PRESSED('C')) { open = 1; sel = 0; need_release = 1; out("  [loadout] edit class opened\r\n"); }
-        else if (LO_PRESSED('H')) { pick = 1; need_release = 1; out("  [loadout] choose hero opened\r\n"); } }
-    else {
-        int dir = (*pb & 1) || s->ly > 16000 || down[0x26] || down['W'] ? 1 : (*pb & 2) || s->ly < -16000 || down[0x28] || down['S'] ? 2 : (*pb & 4) || s->lx < -16000 || down[0x25] || down['A'] ? 3 : (*pb & 8) || s->lx > 16000 || down[0x27] || down['D'] ? 4 : 0;
-        int done = LO_PRESSED('C') || LO_PRESSED(0x1B);
-        if (need_release) { if (!dir && !down['C']) need_release = 0; dir = 0; done = 0; }
-        if (dir && dir != pdir) {
-            if (dir == 1 || dir == 2) sel ^= 1;
-            else { int sl = eh == 2 ? sel ^ 1 : sel;   /* Hawk: the panel's PRIMARY row is her rifle, the game's second slot */
-                u32 m = g_lo_allow[eh][sl]; int k = g_lo[eh][sl] >= 0 ? g_lo[eh][sl] : g_lo_def[eh][sl];
-                for (int t = 0; t < 27; t++) { k = dir == 4 ? (k + 1) % 27 : (k + 26) % 27; if (m >> k & 1) break; }
-                g_lo[eh][sl] = k == g_lo_def[eh][sl] ? -1 : k; } }
-        pdir = dir;
-        if (done) { open = 0; lo_save(); out("  [loadout] edit class closed\r\n"); }
-        *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; }
-    #undef LO_PRESSED
-    for (int k = 0; k < 256; k++) prev[k] = down[k];
-    ui[26] = (u32)hero;   /* ui[26] = this PC's own hero */
-    ui[21] = (u32)eh; ui[22] = (u32)sel; { int s0 = eh == 2 ? 1 : 0; ui[23] = (u32)(g_lo[eh][s0] >= 0 ? g_lo[eh][s0] : g_lo_def[eh][s0]); ui[24] = (u32)(g_lo[eh][s0 ^ 1] >= 0 ? g_lo[eh][s0 ^ 1] : g_lo_def[eh][s0 ^ 1]); }   /* shown order: primary, secondary */
-    ui[25] = g_online; ui[20] = open ? (now | 1) : 0; ui[27] = pick ? (now | 1) : 0;
-    {   /* Dec 9: ui[19] = the lobby prompt: 0 none, 1 pick a hero first, 2 your hero was taken; | 0x100 while a ready press was just held back */
-        u32 st = picked && hero == my_hero ? (hero_taken(hero, me) ? 2u : 0u) : 1u; if (st && tried && (s32)(now - tried) < 2500) st |= 0x100; ui[19] = st; } }
+#include "lobby.h"
 static void gt_screen(u16 *pb, u8 *an, XSTATE *s) {
     static int open, need_release; static u8 prev[256]; static u32 close_until; static char keep[16]; static int keep_len;
     u32 now = GetTickCount(); u32 *pd = gpu_ui(); if (!pd) return;
@@ -1985,6 +1880,7 @@ __attribute__((naked)) static void mul_stub(void) { __asm__ volatile(
 u32 g_sprinting;
 u32 net_flags(u8 *c);
 void sprint_scale(u8 *c, float *desired) {
+    { float sf_speed(u8 *); float k = sf_speed(c); if (k != 1.0f) { desired[0] *= k; desired[2] *= k; } }   /* Dec 14: side steps and diagonals at the speed of the dash */
     if (g_online) { u32 f = net_flags(c); if (f & 2) { desired[0] *= 1.45f; desired[2] *= 1.45f; } else if ((f & 5) == 5) { desired[0] *= 0.6f; desired[2] *= 0.6f; } return; }
     if (c != (u8 *)g_player_char) return;
     if (g_sprinting) { desired[0] *= 1.45f; desired[2] *= 1.45f; }
@@ -2787,7 +2683,7 @@ void pose_apply(u8 *bones) {
         extern float g_pose_t;   /* not during the sprint pose (it pivots on the part objects; running, the body already follows the aim) */
         if (!off && g_mouse_on && nw - g_ctl_tick < 300 && g_pose_t < 0.001f) {
             float *W = ((float *(__thiscall *)(void *))(*(u32 **)c)[0x40 / 4])(c); (void)m0;   /* the body's heading: the character transform (bone 0 may still hold our last output) */
-            float d = atan2_(A[6], A[0]) - atan2_(W[6], W[0]); while (d > 3.14159f) d -= 6.28318f; while (d < -3.14159f) d += 6.28318f; g_body_gap = d;
+            float sf_yaw(u8 *); float d = atan2_(A[6], A[0]) - atan2_(W[6], W[0]) + sf_yaw(c);   /* (a side step: the body stands 90 degrees away) */ while (d > 3.14159f) d -= 6.28318f; while (d < -3.14159f) d += 6.28318f; g_body_gap = d;
             float *Pv = (float *)(bones + 8 + 72); float S[3] = {Pv[3], Pv[7], Pv[11]};   /* hips: bone 1's translation */
             /* the whole skeleton (the upper body follows the body heading too, not the aim), and the player's weapons' parts. Each one
                remembers the angle it holds: rewritten by the game -> turned by d; still our output -> turned by d - what it holds. */
@@ -2998,7 +2894,7 @@ void pose_apply(u8 *bones) {
     if (!on) return; float *A = (float *)(c + 0x5BC), ax[3] = {A[0], A[3], A[6]};
     if (ar != 0) pose_chain(bones, 0, ar, ax); if (al != 0) pose_chain(bones, 1, al, ax); }
 __attribute__((naked)) static void bone_stub(void) { __asm__ volatile(
-    "pushal\n\t pushl 44(%esp)\n\t pushl 44(%esp)\n\t pushl 44(%esp)\n\t call _bone_log\n\t call _pose_apply\n\t addl $12, %esp\n\t popal\n\t"
+    "pushal\n\t pushl 44(%esp)\n\t pushl 44(%esp)\n\t pushl 44(%esp)\n\t call _bone_log\n\t call _hip_undo\n\t call _pose_apply\n\t call _hip_apply\n\t addl $12, %esp\n\t popal\n\t"
     "pushl %ebp\n\t movl %esp, %ebp\n\t subl $0x904, %esp\n\t pushl $0x95469\n\t ret"); }
 /* Milestone 95: the body turns with the aim. Character_Update (0x11D7F7) turns the body heading +0x434 toward the target
    +0x4A0 (set just before by 0x119FA0: from the aim while moving, left alone standing) by at most
@@ -3008,13 +2904,14 @@ __attribute__((naked)) static void bone_stub(void) { __asm__ volatile(
 /* Dec 6 (user: "the camera lock and body rotation fix disabled for Flint, I want to test something"): Flint (combat skill 2, type +0x324) keeps the game's own body turn and
    camera turn rate, online and offline, and her picture is not turned ahead. Since v0.122 off by default: noflintturn.txt = the game's turning for her */
 int is_flint(u8 *c) { u8 *ty = c && readable(c + 0xC, 4) ? *(u8 **)(c + 0xC) : 0; return ty && readable(ty + 0x324, 4) && *(u32 *)(ty + 0x324) == 2 && fattr_cached("noflintturn.txt") != 0xFFFFFFFF; }   /* Dec 6 (v0.122): Flint has the turning fixes by default (her special uses the game camera); noflintturn.txt = off (both PCs alike online) */
-void body_target(u8 *c) {
+#include "strafe.h"
+void body_target(u8 *c, float dt) {
     static u32 off = 2, tl; u32 nw = GetTickCount(); if (nw - tl > 1000) { tl = nw; off = fattr_cached("bodylag.txt") != 0xFFFFFFFF; }
-    int net_body(u8 *); if (g_online ? !net_body(c) : off || c != (u8 *)g_player_char || !g_mouse_on || lock_mode() || is_flint(c)) return;   /* (Flint's lock-on special: the game turns her, as online since v0.121) */ if (*(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) return;
-    float *A = (float *)(c + 0x5BC), h = 3.14159265f - atan2_ext(A[6], A[0]); while (h < 0) h += 6.2831853f; while (h >= 6.2831853f) h -= 6.2831853f;
+    int net_body(u8 *); if (g_online ? !net_body(c) : off || c != (u8 *)g_player_char || !g_mouse_on || lock_mode() || is_flint(c)) { sf_clear(c); return; }   /* (Flint's lock-on special: the game turns her, as online since v0.121) */ if (*(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) { sf_clear(c); return; }
+    float *A = (float *)(c + 0x5BC), h = 3.14159265f - atan2_ext(A[6], A[0]); if (sf_ours(c)) h -= sf_update(c, dt); while (h < 0) h += 6.2831853f; while (h >= 6.2831853f) h -= 6.2831853f;
     *(float *)(c + 0x4A0) = h; *(float *)(c + 0x5FC) = 1000.0f; }
 __attribute__((naked)) static void body_stub(void) { __asm__ volatile(
-    "movl 0xc(%esp), %esi\n\t pushal\n\t pushl %esi\n\t call _body_target\n\t addl $4, %esp\n\t popal\n\t flds 0x4a0(%esi)\n\t pushl $0x11D801\n\t ret"); }
+    "movl 0xc(%esp), %esi\n\t pushal\n\t pushl 8(%ebp)\n\t pushl %esi\n\t call _body_target\n\t addl $8, %esp\n\t popal\n\t flds 0x4a0(%esi)\n\t pushl $0x11D801\n\t ret"); }
 /* Milestone 96: widescreen in the game itself. A camera's projection object holds the half-extents of the view at unit distance:
    +0x24 horizontal (1.0), +0x28 vertical (0.75; the game keeps +0x28 = +0x24 x 0.75 and the aspect +0x2c = 4/3). 0x6AB30 builds
    the projection from the viewport and +0x24, 0x6AD00 the left/right culling planes from +0x24, 0x6AD90 the top/bottom ones
@@ -3247,7 +3144,7 @@ void input_patch(void) {
         if (ok && !old) { p2[0] = 0xE9; *(u32 *)(p2 + 1) = s2 - (0x6AD00 + 5); p2[5] = 0x90; out("Widescreen culling hook: on (projection left 4:3, squeezed by the viewer)\r\n"); ok = 0; p1 = 0; }
         if (ok) { p1[0] = 0xE9; *(u32 *)(p1 + 1) = s1 - (0x6AB30 + 5); p2[0] = 0xE9; *(u32 *)(p2 + 1) = s2 - (0x6AD00 + 5); p2[5] = 0x90; out("Widescreen camera hooks: on\r\n"); } else if (p1) out("Widescreen camera hooks: bytes differ\r\n"); }
     {   u8 *p = (u8 *)0x11D7F7; static const u8 e[10] = {0x8B, 0x74, 0x24, 0x0C, 0xD9, 0x86, 0xA0, 0x04, 0x00, 0x00}; int ok = 1; for (int k = 0; k < 10; k++) if (p[k] != e[k]) ok = 0;
-        if (ok) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)body_stub - (0x11D7F7 + 5); for (int k = 5; k < 10; k++) p[k] = 0x90; out("Body turn hook: on\r\n"); } else out("Body turn hook: bytes differ\r\n"); }
+        if (ok) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)body_stub - (0x11D7F7 + 5); for (int k = 5; k < 10; k++) p[k] = 0x90; out("Body turn hook: on\r\n"); sf_hooks(); } else out("Body turn hook: bytes differ\r\n"); }
     if (fattr_cached("vsclog.txt") != 0xFFFFFFFF) { static const u8 e[6] = {0x56, 0x57, 0x8B, 0x3D, 0x40, 0xBD}; if (hook6(0x36F6C0, vsc_stub, e)) out("VS constant probe: on\r\n"); }
     {   static const u8 e[6] = {0x83, 0xEC, 0x60, 0x53, 0x32, 0xDB}; if (hook6(0x22F1D0, fb_stub, e)) out("Fire probe: on\r\n"); else out("Fire probe: bytes differ\r\n"); }
     {   /* performance (Nov 21): D3D's write-combine flush 0x372180 sets bit 16 of the GPU register 0x100410 and polls it until clear - three
@@ -3270,7 +3167,7 @@ void input_patch(void) {
     {   u8 *p = (u8 *)0x12CA48; static const u8 e[9] = {0x8B, 0x4D, 0x08, 0xD9, 0x81, 0x78, 0x04, 0x00, 0x00}; int ok = 1; for (int k = 0; k < 9; k++) if (p[k] != e[k]) ok = 0;
         if (ok) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)sprint_stub - (0x12CA48 + 5); for (int k = 5; k < 9; k++) p[k] = 0x90; out("Sprint (Left Shift): on\r\n"); } }
     gt_hooks();   /* Dec 6: the gamer tag */
-    lo_hooks();   /* Dec 8: edit class (starting weapons) */
+    lo_hooks(); lb_hooks();   /* Dec 8: edit class (starting weapons) */
     pn_hooks();   /* Dec 8: renamed profiles (profile_names.txt) */
     if (fattr_cached("camxflog.txt") != 0xFFFFFFFF) { u8 *p = (u8 *)0x2338C0; if (p[0] == 0x53 && p[1] == 0x8B && p[2] == 0x4C && p[3] == 0x24 && p[4] == 0x10) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)mul_stub - (0x2338C0 + 5); g_xf_log = fattr_cached("camxflog.txt") != 0xFFFFFFFF; out("Camera transform hook: on\r\n"); } }
     out(fattr_cached("gamecamera.txt") == 0xFFFFFFFF ? "Camera: Division-style (gamecamera.txt for the game's own)\r\n" : "Camera: the game's own (gamecamera.txt)\r\n");

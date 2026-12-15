@@ -18,6 +18,7 @@ IMP void *WINAPI HeapAlloc(HANDLE, DWORD, u32);
 IMP BOOL WINAPI HeapFree(HANDLE, DWORD, void *);
 IMP DWORD WINAPI GetTickCount(void);
 IMP DWORD WINAPI GetFileAttributesA(const char *);
+static int solo_on(void) { static u32 on, tl; u32 now = GetTickCount(); if (!tl || now - tl > 1000) { tl = now | 1; on = GetFileAttributesA("startalone.txt") != 0xFFFFFFFF; } return on; }   /* Dec 14: start alone is a test aid, not in the download */
 IMP BOOL WINAPI ReadFile(HANDLE, void *, DWORD, DWORD *, void *);
 IMP BOOL WINAPI QueryPerformanceCounter(long long *);
 IMP BOOL WINAPI QueryPerformanceFrequency(long long *);
@@ -2282,10 +2283,12 @@ static void lab_attr(GLuint vb, u32 oa, u32 ob, u32 stride, GLuint vu) {   /* at
     glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, 0x1406, 0, stride, (void *)oa); glEnableVertexAttribArray(1); glVertexAttribPointer(1, 4, 0x1400, 1, stride, (void *)(oa + 12));
     glEnableVertexAttribArray(3); glVertexAttribPointer(3, 3, 0x1406, 0, stride, (void *)ob); glEnableVertexAttribArray(4); glVertexAttribPointer(4, 4, 0x1400, 1, stride, (void *)(ob + 12));
     glEnableVertexAttribArray(2); if (vu) { glBindBuffer(0x8892, vu); glVertexAttribPointer(2, 2, 0x1406, 0, 8, (void *)0); } else glVertexAttribPointer(2, 2, 0x1406, 0, stride, (void *)(oa + 16)); }
+static int lobby_join(void) { u32 t = g_r->ui[100]; return t && (s32)(GetTickCount() - t) < 400; }   /* Dec 14: the loader passes the game's JOIN CAMPAIGN screen (lobby.h): the lobby stays in view */
 static void lab_draw(s32 cw, s32 ch) {
+    if (g_r && g_scr[2] > 0 && g_scr[3] > 0 && lobby_join()) { glBindFramebuffer(0x8D40, 0); glEnable(0x0C11); glScissor((s32)g_scr[0], (s32)g_scr[1], (s32)g_scr[2], (s32)g_scr[3]); glColorMask(1, 1, 1, 1); glClearColor(0.01f, 0.03f, 0.07f, 1); glClear(0x4000); glDisable(0x0C11); }   /* over the game's screen */
     static int off = -1; static u32 toff; u32 now = GetTickCount(); if (off < 0 || now - toff > 1000) { toff = now; off = GetFileAttributesA("nolab.txt") != 0xFFFFFFFF; }
     if (off || !g_r || g_scr[2] <= 0 || g_scr[3] <= 0) return; u32 t0 = g_r->ui[16]; if (!t0 || (s32)(now - t0) > 400) return;
-    if (g_r->ui[18] && g_r->ui[18] != 0xE3366B5Du) return;   /* another menu on top of the lobby (the character picker): the game's own screen shows */
+    if (g_r->ui[18] && g_r->ui[18] != 0xE3366B5Du && !lobby_join()) return;   /* another menu on top of the lobby (the character picker): the game's own screen shows */
     if (!lab_init()) return;
     f32 sy = g_scr[3] / 480.0f, sx = g_scr[2] / 640.0f;
     s32 X0 = (s32)(g_scr[0] + LAB_BX * sx), Y0 = (s32)(g_scr[1] + g_scr[3] - (LAB_BY + LAB_BH) * sy), w = (s32)(LAB_BW * sx), h = (s32)(LAB_BH * sy);
@@ -2390,7 +2393,7 @@ static void ro_text(void *dc, void *font, RoInk *ink, int *ni, s32 x, s32 y, s32
     if (*ni < 24) { RoInk *k = ink + (*ni)++; k->x0 = x - 2; k->y0 = y - 1; k->x1 = 100000; k->y1 = y + h + 2; k->r = r; k->g = g; k->b = b; } }
 static void roster_draw(s32 cw, s32 ch) {
     static GLuint prog, tex; static GLint u_r, u_t; static u32 sig; static s32 W, H; static u32 *bits; static u8 *px; static void *dc, *bm, *fbig, *fmid, *fsmall;
-    if (!g_r || g_scr[2] <= 0 || g_scr[3] <= 0) return; u32 t0 = g_r->ui[16]; if (!t0 || (s32)(GetTickCount() - t0) > 400) return; if (g_r->ui[18] && g_r->ui[18] != 0xE3366B5Du) return;
+    if (!g_r || g_scr[2] <= 0 || g_scr[3] <= 0) return; u32 t0 = g_r->ui[16]; if (!t0 || (s32)(GetTickCount() - t0) > 400) return; if (g_r->ui[18] && g_r->ui[18] != 0xE3366B5Du && !lobby_join()) return;
     if (!prog) {
         GLuint vs = compile(0x8B31, "#version 130\nuniform vec4 r; out vec2 uv;\nvoid main() { vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); uv = vec2(q.x, 1.0 - q.y); gl_Position = vec4(mix(r.xy, r.zw, q), 0.0, 1.0); }\n");
         GLuint fs = compile(0x8B30, "#version 130\nuniform sampler2D t; in vec2 uv; out vec4 o;\nvoid main() { o = texture(t, uv); }\n");
@@ -2411,12 +2414,12 @@ static void roster_draw(s32 cw, s32 ch) {
     int slot[4], ns = 0; u32 nready = 0, njoined = 0;
     for (int i = 0; i < 8; i++) { u32 f = g_r->ui[32 + i * 8]; if (!(f & 1)) continue; njoined++; if (f & 0x20) nready++; if (ns < 4) slot[ns++] = i; }
     u32 phase = ns < 4 ? GetTickCount() / 450 % 4 : 0;
-    u32 sg = 7 + phase * 977 + g_r->ui[19] * 7919; for (int i = 0; i < 64; i++) sg = sg * 31 + g_r->ui[32 + i];   /* ui[19]: the hero prompt (input.c class_screen) */
+    u32 sg = 7 + phase * 977 + g_r->ui[19] * 7919 + g_r->ui[101] * 104729; for (int i = 0; i < 64; i++) sg = sg * 31 + g_r->ui[32 + i];   /* ui[19]: the hero prompt (input.c class_screen) */
     if (!tex) { glGenTextures(1, &tex); sig = 0; }
     glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex);
     if (sg != sig) { sig = sg;
         static const char *const cn[5] = {"Tex", "Brutus", "Hawk", "Flint", "Choosing..."};
-        RoInk ink[24]; int ni = 0;
+        RoInk ink[24]; int ni = 0; s32 namew[4] = {0, 0, 0, 0};
         for (s32 i = 0; i < W * H; i++) bits[i] = 0;
         s32 top = (s32)(40 * sy), cardh = (s32)(64 * sy), gap = (s32)(9 * sy), pad = (s32)(10 * sx), tx = pad + (s32)(12 * sx);
         ro_text(dc, fbig, ink, &ni, pad, (s32)(10 * sy), (s32)(18 * sy), "SQUAD", 0.80f, 0.93f, 1.0f);
@@ -2425,7 +2428,7 @@ static void roster_draw(s32 cw, s32 ch) {
                 ro_text(dc, fsmall, ink, &ni, tx, y + (cardh - (s32)(11 * sy)) / 2, (s32)(11 * sy), t, 0.55f, 0.72f, 0.90f); continue; }
             u32 *pw = g_r->ui + 32 + slot[r] * 8;
             char nm[17]; for (int k = 0; k < 16; k++) nm[k] = (char)(pw[3 + k / 4] >> (k % 4 * 8)); nm[16] = 0;
-            ro_text(dc, fmid, ink, &ni, tx, y + (s32)(8 * sy), (s32)(15 * sy), nm, 1.0f, 1.0f, 1.0f);
+            ro_text(dc, fmid, ink, &ni, tx, y + (s32)(8 * sy), (s32)(15 * sy), nm, 1.0f, 1.0f, 1.0f); { s32 sz[2] = {0, 0}; int nl = 0; while (nm[nl]) nl++; GetTextExtentPoint32A(dc, nm, nl, sz); namew[r] = sz[0]; }
             char sub[48]; int q = 0; const char *c = cn[pw[2] < 4 ? pw[2] : 4]; while (*c) sub[q++] = *c++;
             if (pw[0] & 0x200) { const char *h2 = "  |  HOST"; while (*h2) sub[q++] = *h2++; }
             if (pw[0] & 0x100) { const char *h2 = "  |  YOU"; while (*h2) sub[q++] = *h2++; }
@@ -2434,10 +2437,12 @@ static void roster_draw(s32 cw, s32 ch) {
             ro_text(dc, fsmall, ink, &ni, tx, y + (s32)(44 * sy), (s32)(11 * sy), rd ? "READY" : "NOT READY", rd ? 0.45f : 1.0f, rd ? 1.0f : 0.76f, rd ? 0.50f : 0.22f); }
         { char f[32]; int q = 0; f[q++] = (char)('0' + nready); const char *a2 = " of "; while (*a2) f[q++] = *a2++; f[q++] = (char)('0' + njoined); a2 = " ready"; while (*a2) f[q++] = *a2++; f[q] = 0;
           u32 hp = g_r->ui[19]; int fl = (hp & 0x100) != 0;   /* Dec 9: ready waits for a hero (fl: a ready press was just held back); the prompt takes the count's line */
-          if (!(hp & 3)) ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(40 * sy), (s32)(11 * sy), f, 0.80f, 0.93f, 1.0f);
+          if (g_r->ui[101]) ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(40 * sy), (s32)(11 * sy), "Everyone is ready - starting...", 0.45f, 1.0f, 0.50f);
+          else if ((hp & 4) && njoined == 1 && solo_on()) ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(40 * sy), (s32)(11 * sy), "Press S to start alone", 0.45f, 1.0f, 0.50f);
+          else if (!(hp & 3)) ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(40 * sy), (s32)(11 * sy), f, 0.80f, 0.93f, 1.0f);
           else ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(40 * sy), (s32)(11 * sy), (hp & 3) == 2 ? "Hero taken - press H for another" : "Pick a hero (H) to ready up",
                               1.0f, fl ? 0.35f : 0.76f, fl ? 0.30f : 0.22f);
-          ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(24 * sy), (s32)(11 * sy), "H: hero   C: edit class   Enter: ready", 0.62f, 0.82f, 1.0f); }
+          ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(24 * sy), (s32)(11 * sy), hp & 4 ? "Enter: not ready   H: hero   C: class" : "H: hero   C: edit class   Enter: ready", 0.62f, 0.82f, 1.0f); }
         GdiFlush();
         for (s32 i = 0; i < W * H * 4; i++) px[i] = 0;
         ro_fill(px, W, H, 0, 0, W, H, 0.015f, 0.04f, 0.09f, 0.88f);                                           /* the panel */
@@ -2448,7 +2453,14 @@ static void roster_draw(s32 cw, s32 ch) {
             u32 f = g_r->ui[32 + slot[r] * 8]; int rd = (f & 0x20) != 0, me = (f & 0x100) != 0;
             ro_fill(px, W, H, pad, y, W - pad, y + cardh, 0.04f, me ? 0.22f : 0.16f, me ? 0.50f : 0.40f, 0.78f);
             ro_box(px, W, H, pad, y, W - pad, y + cardh, 0.50f, 0.80f, 1.0f, me ? 0.9f : 0.6f);
-            ro_fill(px, W, H, pad + 1, y + 1, pad + (s32)(4 * sx) + 1, y + cardh - 1, rd ? 0.25f : 0.95f, rd ? 0.85f : 0.65f, rd ? 0.35f : 0.15f, 1.0f); }
+            ro_fill(px, W, H, pad + 1, y + 1, pad + (s32)(4 * sx) + 1, y + cardh - 1, rd ? 0.25f : 0.95f, rd ? 0.85f : 0.65f, rd ? 0.35f : 0.15f, 1.0f);
+            if (rd) {   /* Dec 14 (user): a green check mark beside the gamer tag; two thick lines, smooth edges */
+                f32 sz = 15 * sy, cx = tx + namew[r] + 7 * sx, cy = y + 8 * sy; if (cx + sz > W - pad - 2) cx = W - pad - 2 - sz;
+                f32 ax = cx + 0.10f * sz, ay = cy + 0.55f * sz, bx = cx + 0.38f * sz, by = cy + 0.85f * sz, ex = cx + 0.95f * sz, ey = cy + 0.15f * sz, th = 0.11f * sz;
+                for (s32 yy = (s32)cy - 2; yy < (s32)(cy + sz) + 3; yy++) for (s32 xx = (s32)cx - 2; xx < (s32)(cx + sz) + 3; xx++) { f32 d2 = 1e9f;
+                    for (int k = 0; k < 2; k++) { f32 x0 = k ? bx : ax, y0 = k ? by : ay, vx = (k ? ex : bx) - x0, vy = (k ? ey : by) - y0, q = ((xx + 0.5f - x0) * vx + (yy + 0.5f - y0) * vy) / (vx * vx + vy * vy); if (q < 0) q = 0; if (q > 1) q = 1;
+                        f32 dx = xx + 0.5f - x0 - q * vx, dy = yy + 0.5f - y0 - q * vy, dd = dx * dx + dy * dy; if (dd < d2) d2 = dd; }
+                    f32 al = th + 0.5f - ms_sqrt(d2); if (al > 1) al = 1; if (al > 0) ro_fill(px, W, H, xx, yy, xx + 1, yy + 1, 0.25f, 1.0f, 0.35f, al); } } }
         for (s32 y = 0; y < H; y++) for (s32 x = 0; x < W; x++) {   /* the text, coloured by line */
             u32 c = bits[y * W + x] >> 8 & 255; if (!c) continue; f32 k = c / 255.0f, r = 1, g = 1, b = 1;
             for (int j = 0; j < ni; j++) if (y >= ink[j].y0 && y < ink[j].y1 && x >= ink[j].x0) { r = ink[j].r; g = ink[j].g; b = ink[j].b; break; }

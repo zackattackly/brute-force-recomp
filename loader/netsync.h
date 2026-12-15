@@ -429,30 +429,33 @@ int own_bones(u8 *c, u8 *bones) {   /* (v0.119/v0.120 took the parts as lying 0x
     static const u8 H[4] = {56, 28, 51, 55}, N[4] = {90, 54, 90, 94}; if (!bones || !readable(c + 0x3F8, 8)) return -1; u32 l = *(u32 *)(c + 0x3F8), r = *(u32 *)(c + 0x3FC); if (l < 0x10000) return -1;
     for (int k = 0; k < 4; k++) if (readable(bones, 8 + N[k] * 72) && *(u32 *)(bones + H[k] * 72 + 4) == l && *(u32 *)(bones + (H[k] + 1) * 72 + 4) == r) return H[k]; return -1; }
 static u32 low_body(int hand) { return hand == 56 ? 0x57BDFu : hand == 28 ? 0x1B6DFu : hand == 51 ? 0x56DFu : hand == 55 ? 0x15BDFu : 0; }   /* legs and hips, a bit for each part; everything else is the upper body */
+u32 sf_low(int hand) { return low_body(hand); } u32 net_step_now(void) { return g_step(); }
 void pic_body(u8 *bones) {   /* the player's own body and guns face the aim, in the picture only */
     u8 *c = (u8 *)g_player_char; extern u8 *g_pbones, *g_pweapons[4]; if (!c || c != g_pic_c || !g_pic_on || (c[0x70] & 1) || (net_flags(c) & 8) || is_flint(c) || *(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) return;
     int hand = bones ? own_bones(c, bones) : -1, nb = 0; if (hand < 0) return; u32 low = low_body(hand), b0 = *(u32 *)(bones + 4);
     nb = hand == 56 ? 90 : hand == 28 ? 54 : hand == 51 ? 90 : hand == 55 ? 94 : 0; if (!nb || !readable(bones, 8 + nb * 72)) return; (void)b0;   /* (the parts are not all one after another in memory: v0.119 counted 11 of Tex's 90, the rest stayed behind) */
     { static int lh; if (hand != lh) { lh = hand; out("  [body] picture: skeleton with left hand "); dec(hand); out(", parts "); dec(nb);  out(g_crlf); } }
-    float *A = (float *)(c + 0x5BC), *W = char_xf(c), d = atan2_ext(A[6], A[0]) - atan2_ext(W[6], W[0]); while (d > 3.14159f) d -= 6.28318f; while (d < -3.14159f) d += 6.28318f;
+    float sf_yaw(u8 *), sf_hip(u8 *); float *A = (float *)(c + 0x5BC), *W = char_xf(c), bw = atan2_ext(W[6], W[0]) - sf_yaw(c), d = atan2_ext(A[6], A[0]) - bw;   /* bw: where the aim was when the body was placed (a side step stands 90 degrees away) */ while (d > 3.14159f) d -= 6.28318f; while (d < -3.14159f) d += 6.28318f;
     static float S[3]; float *h = (float *)(bones + 8 + 72); if (!g_pic_b[1].held || !pic_same((u32 *)h, g_pic_b[1].now)) { S[0] = h[3]; S[1] = h[7]; S[2] = h[11]; }   /* about the hips */
     if (!g_pic_Xok) {   /* once for each picture: turned by the yaw about the hips; the upper body and the guns first by the up / down movement not played yet, about the spine.
         The game has already turned the gun toward the aim of the steps, away from the body (rel): the upper body is turned that much less, so the gun points where the camera looks */
-        g_pic_Xok = 1; float *B = g_pic_A, lag = pic_wrap(atan2_ext(B[6], B[0]) - atan2_ext(W[6], W[0])), rel = 0; u8 *hw = held_gun(c), *hn = hw ? *(u8 **)(hw + 0x6C) : 0;
-        if ((u32)hn > 0x10000 && readable(hn + 0x14, 0x30)) { float *G = (float *)(hn + 0x14); rel = pic_wrap(atan2_ext(-G[2], G[8]) - atan2_ext(W[6], W[0])); /* (its muzzle is at -z) */
+        g_pic_Xok = 1; float *B = g_pic_A, lag = pic_wrap(atan2_ext(B[6], B[0]) - bw), rel = 0; u8 *hw = held_gun(c), *hn = hw ? *(u8 **)(hw + 0x6C) : 0;
+        if ((u32)hn > 0x10000 && readable(hn + 0x14, 0x30)) { float *G = (float *)(hn + 0x14); rel = pic_wrap(atan2_ext(-G[2], G[8]) - bw); /* (its muzzle is at -z) */
             float lo = lag < 0 ? lag : 0, hi = lag < 0 ? 0 : lag; if (!(rel > lo)) rel = lo; if (rel > hi) rel = hi; }
         {   /* only while the gun is really pointed at something: shooting, aiming or standing. Running, it is carried across the body, which looks the same in a run to the
                right (the upper body stayed behind and leaned over) */
             static float px, pz, sp, kk; static u32 pt; u32 nw = GetTickCount(), dt = nw - pt; if (dt > 500) { px = W[9]; pz = W[11]; sp = 0; pt = nw; }
             else if (dt >= 50) { float x = W[9] - px, z = W[11] - pz; sp = sqrt_(x * x + z * z) * 1000.0f / (float)dt; px = W[9]; pz = W[11]; pt = nw; }
             float goal = (g_fire_t && nw - g_fire_t < 600) || (g_aiming && !g_sprinting) || sp < 0.7f ? 1.0f : 0.0f; static u32 kt; float st = (float)(nw - kt) * 0.008f; kt = nw; if (st > 1.0f) st = 1.0f; kk += (goal - kk) * st; rel *= kk; if (!low) rel = 0; }
-        pic_turn(g_pic_X[0], d, S); pic_turn(g_pic_X[1], d - rel, S); pic_turn(g_pic_Z, d - lag, S); float *Pv = part_pos(bones, 5), e = g_view_pitch + g_cv_p - *(float *)(c + 0x5F4);
-        if (g_mp_on && low && Pv && !g_sprinting && e == e && (e > 0.0005f || e < -0.0005f)) { if (e > 0.6f) e = 0.6f; if (e < -0.6f) e = -0.6f; float ax[3] = {W[0], 0, W[6]}, l = sqrt_(ax[0] * ax[0] + ax[2] * ax[2]), Q[9], P[12]; ax[0] /= l; ax[2] /= l; rot_axis(Q, ax, e);
-            for (int i = 0; i < 3; i++) { P[i * 4 + 3] = Pv[i]; for (int k = 0; k < 3; k++) { P[i * 4 + k] = Q[i * 3 + k]; P[i * 4 + 3] -= Q[i * 3 + k] * Pv[k]; } } float t[12]; pic_mul(g_pic_X[1], P, t, 0); for (int k = 0; k < 12; k++) g_pic_X[1][k] = t[k]; pic_mul(g_pic_Z, P, t, 0); for (int k = 0; k < 12; k++) g_pic_Z[k] = t[k]; } }
+        pic_turn(g_pic_X[0], low ? d + sf_hip(c) : d, S); pic_turn(g_pic_X[1], d - rel, S); pic_turn(g_pic_Z, d - lag, S); float *Pv = part_pos(bones, 5), e = g_view_pitch + g_cv_p - *(float *)(c + 0x5F4);
+        if (g_mp_on && low && Pv && !g_sprinting && e == e && (e > 0.0005f || e < -0.0005f)) { if (e > 0.6f) e = 0.6f; if (e < -0.6f) e = -0.6f; float ax[3] = {cos_(bw), 0, sin_(bw)}, l = sqrt_(ax[0] * ax[0] + ax[2] * ax[2]), Q[9], P[12]; ax[0] /= l; ax[2] /= l; rot_axis(Q, ax, e);
+            for (int i = 0; i < 3; i++) { P[i * 4 + 3] = Pv[i]; for (int k = 0; k < 3; k++) { P[i * 4 + k] = Q[i * 3 + k]; P[i * 4 + 3] -= Q[i * 3 + k] * Pv[k]; } } float t[12]; pic_mul(g_pic_X[1], P, t, 0); for (int k = 0; k < 12; k++) g_pic_X[1][k] = t[k]; pic_mul(g_pic_Z, P, t, 0); for (int k = 0; k < 12; k++) g_pic_Z[k] = t[k]; }
+        float L[12], t[12]; if (low && sf_lean_mat(c, B, S, L)) { pic_mul(L, g_pic_X[1], t, 0); for (int k = 0; k < 12; k++) g_pic_X[1][k] = t[k]; pic_mul(L, g_pic_Z, t, 0); for (int k = 0; k < 12; k++) g_pic_Z[k] = t[k]; } }
     u8 *pn[4 * 8]; for (int k = 0; k < 4; k++) pic_nodes(g_pweapons[k], pn + k * 8);
+    static int hl[4];   /* guns that go with the legs */
     for (int i = 0; i < PIC_N + 4 * 8; i++) { PicT *t = &g_pic_b[i]; float *p; if (i < PIC_N) { if (i >= nb) continue; p = (float *)(bones + 8 + i * 72); } else { u8 *q = pn[i - PIC_N]; if (!q) continue; p = (float *)(q + 0x14); }
         if (t->held && t->p == p && pic_same((u32 *)p, t->now)) continue;
-        t->p = p; t->held = 1; for (int k = 0; k < 12; k++) t->was[k] = ((u32 *)p)[k]; int up = i >= 32 || !(low >> i & 1); pic_mul(g_pic_X[up], (float *)t->was, (float *)t->now, i >= PIC_N); for (int k = 0; k < 12; k++) ((u32 *)p)[k] = t->now[k]; } }
+        if (i >= PIC_N && !((i - PIC_N) & 7)) hl[(i - PIC_N) >> 3] = low && sf_holster(c, g_pweapons[(i - PIC_N) >> 3], pn[i - PIC_N], S[1]); t->p = p; t->held = 1; for (int k = 0; k < 12; k++) t->was[k] = ((u32 *)p)[k]; int up = i >= PIC_N ? !hl[(i - PIC_N) >> 3] : i >= 32 || !(low >> i & 1); pic_mul(g_pic_X[up], (float *)t->was, (float *)t->now, i >= PIC_N); for (int k = 0; k < 12; k++) ((u32 *)p)[k] = t->now[k]; } }
 /* the muzzle flash and other effects at the player's guns: the effect system draws them with the camera's matrix, so that is turned the other way while
    one of them is drawn (slot +0x64 of the effects, 0x21BCC0); their own place stays, the steps use it */
 static u32 (__thiscall *g_fx_draw)(u8 *, u8 *);

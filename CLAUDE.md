@@ -554,3 +554,25 @@ ealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
   changing direction". Cause found by the log: the host's input delay averaged 11 steps (190 ms), up to 20, ratcheting up after each short wait. v0.130, not yet
   played: `delay_direct` in netsync.h (floors 5 host / 8 joined, only over a direct connection under 60 ms; olddelay.txt = old). Chosen with a simulation of two PCs.
   If guns still trail after that, look at the picture's own lead (pic_body) next. Say in chat before closing the game for a build.
+
+### The lobby as the last screen (Dec 14, published in v0.131; works alone in the lobby and a mission; not yet with two PCs)
+- `loader/lobby.h` (part of input.c; read its header). The hero is record +0x10 (name hash; flags 4 | 0x20, accepted at 0xF2E40, list 0xF39F1075). **+0x98 / +0x14 are the
+  TEAM**, so the Dec 8-9 notes on set_hero / sc_auto above are wrong and that code is gone: the lobby pick never counted before.
+- Each player's choice (hero, two weapons, picked, ready) travels in the record's spare bytes +0xA5..+0xA7 (`lb_make` / `lb_get`). Enter = ready on / off; the host's PC goes on by
+  itself once all joined players are ready with different heroes. JOIN CAMPAIGN (0x0130D4E8) is passed by `lb_join_stage`, hidden by the viewer (RING ui[100], ui[101] = all ready).
+  25 s without a start, or a message box, gives the game's own screen back. Log: "[lobby]".
+- Weapons: the old hook (0x8857D) is the deathmatch squads only. Now `lb_give` after 0x112F45 (campaign) and 0x112FB6 (level), each chapter. A level holds only some guns: others
+  keep the usual one (log "[loadout] ... is not in this level"). Online, one player with an older version = usual weapons for all. Changes the steps: all need the same version.
+- Start alone (Dec 14, user: "works"; 4,215 steps alone, about a minute, and Tex got his missile cannon): a ready host with nobody else joined presses S in the lobby. `lb_solo` lowers the game's two-console checks (0xF53DC, 0xF30AF, 0xF6304)
+  only while that is on. Log "[lobby] starting alone". Since v0.131 only with loader\startalone.txt (user: not in the download; the "Press S" hint is hidden too).
+
+### Side steps and diagonals (Dec 14, published in v0.131; user: "feels good"; not played online)
+- `loader/strafe.h` (part of input.c; read its header). The game picks the run / side / back clip in 0x1195C0 by comparing the body's heading (+0x434) with the aim; the side clips are made
+  for a body standing 90 degrees away from the aim. `body_target` held the body at the aim, so only the plain run ever came; and a full stick is MT_DASH (8), which has no side steps.
+  Now: left / right = side clip + body eased 90 degrees (0.25 s); diagonals = body at the aim, hips and legs turned up to 35 degrees in the picture only; dash only straight forward, the
+  other directions run at the dash's speed (`sf_speed`). Body, clip and speed are part of the step: all players need the same version. A friend's hips do not turn on this PC (picture of the own player only).
+- Code that turns the picture by "aim - body heading" must add `sf_yaw(c)`. Log "[strafe]": direction (1 ahead, 2 back, 3 side, 4 / 5 diagonal), motion id. nosidestep.txt = off (offline only).
+- User: "working but the upper half doesn't look right", "lean in the direction a bit": upper body and gun now tilt toward the movement (12 degrees sideways, 8 on a diagonal; `sf_lean_mat`, picture only,
+  about the aim's forward axis so the gun keeps its direction). A gun that is not in the hands and hangs below the hips goes with the legs (`sf_holster`). Not yet judged.
+- Brutus' dash (legs and left hand) stays on forward diagonals, the whole body turned toward the movement (`sf_brutus`: type +0x324 == 1; CSKILL enum 0x3BD810 = {name id, string, value}:
+  0 none, 1 Brutus, 2 Flint, 3 Tex). Aiming gives the upright run. The other heroes take the run with hips turned on diagonals.
