@@ -580,13 +580,13 @@ static const char *g_fs =
 static GLuint g_prog, g_vbo, g_vao; static GLuint g_ubo; static u32 g_vsh_built;   /* g_vsh_built: vertex programs linked (hitch log) */   /* g_ubo: the constants block (Nov 23), see g_vc */
 static GLint u_vp, u_tmode, u_tscale, u_nst, u_muxmsb, u_crg, u_crep, u_cmap, u_arg, u_aal, u_amap, u_cdst, u_adst, u_op, u_f0, u_f1, u_fog, u_fa, u_fb, u_frep, u_finv, u_atest, u_c, u_fogp, u_fogon, u_shadow, u_zscale, u_sbias, u_hud, u_pr, u_pon;
 /* one linked program: its uniform locations (copied into the globals above when it is used) */
-typedef struct { u32 key, used, cgen, ustate; GLuint id; GLint loc[31]; f32 hud[2]; f32 vp[4]; u32 ptouch; GLuint vs; } PROG;   /* ustate: hash of the state its uniforms were set for */   /* cgen: the constants generation it last got */   /* hud: the u_hud it holds */
+typedef struct { u32 key, used, cgen, ustate, cok; GLuint id; GLint loc[31]; f32 hud[2]; f32 vp[4]; u32 ptouch; GLuint vs; } PROG;   /* ustate: hash of the state its uniforms were set for */   /* cgen: the constants generation it last got */   /* hud: the u_hud it holds */
 #define ULIST(X) X(u_vp) X(u_tmode) X(u_tscale) X(u_nst) X(u_muxmsb) X(u_crg) X(u_crep) X(u_cmap) X(u_arg) X(u_aal) X(u_amap) X(u_cdst) X(u_adst) X(u_op) X(u_f0) X(u_f1) X(u_fog) X(u_fa) X(u_fb) X(u_frep) X(u_finv) X(u_atest) X(u_c) X(u_fogp) X(u_fogon) X(u_shadow) X(u_zscale) X(u_sbias) X(u_hud) X(u_pr) X(u_pon)
 /* Milestone 96: the 2D HUD in a widescreen window. Screen-space vertices (w == 1) are squeezed horizontally by u_hud.x (= 4:3 / window
    aspect) about the x u_hud.y: 0, 320 or 640 by the screen third the draw's centre is in, so each piece keeps its shape and its side of
    the screen, and the pieces of one element (the radar and its dots) stay together. 3D vertices are never touched. nohudfix.txt = off. */
 static f32 g_hud_k = 1.0f;
-static void prog_locs(PROG *p) { u32 i = 0;
+static void prog_locs(PROG *p) { u32 i = 0; p->cgen = 0; p->cok = 0; p->ustate = 0;   /* Dec 14: a reused slot is a new program (no constants yet) */
     #define GETL(n) p->loc[i++] = glGetUniformLocation(p->id, #n);
     ULIST(GETL)
     if (g_ubo) { GLuint bi = glGetUniformBlockIndex_(p->id, "CB"); if (bi != 0xFFFFFFFFu) glUniformBlockBinding_(p->id, bi, 0); }   /* constants block (Nov 23) */
@@ -990,7 +990,12 @@ static int apply_state(PROG *P) {
 }
 
 /* ---- vertex programs on the GPU (Milestone 81): NV2A microcode -> GLSL ---- */
-static u32 g_vprog[136][4], g_vstart, g_vdirty = 1, g_vcgen = 1; static f32 g_vc[192][4];   /* g_vcgen: bumped when constants change */
+static u32 g_vprog[136][4], g_vstart, g_vdirty = 1, g_vcgen = 1; static f32 g_vc[192][4];
+/* Dec 14 (user: "bad frames"): the busy jungle sent all 192 constants (3 KB) with almost every draw, ~190 MB/s through glUniform4fv, while each
+   change is ~350 bytes. g_cl remembers the range of the last 64 changes; a program that is a few changes behind gets only their union.
+   olddraw.txt (read every second) = the full upload, and the immediate draws' per-draw attribute pointers. */
+static struct { u32 gen; u8 lo, hi; } g_cl[64];
+static int olddraw(void) { static u32 tl, on; u32 now = GetTickCount(); if (now - tl > 1000) { tl = now; on = GetFileAttributesA("olddraw.txt") != 0xFFFFFFFF; } return on; }   /* g_vcgen: bumped when constants change */
 /* constants block (Nov 23): every vertex program re-uploaded all 192 constants (3 KB) whenever any changed - ~80,000 times a second in a
    busy mission. Now all programs read one uniform buffer (binding 0) and only the changed slots are written to it before a draw.
    Opt-in: g_ubo is set only if constbuffer.txt exists at start (it caused stalls, see the init) and the driver accepts the block. */
@@ -1195,7 +1200,14 @@ static int vsh_setup(PROG **pp) {
     dbg_poll(); if (!g_state_ok || g_state_prog != p) { if (!apply_state(p)) return 0; g_state_ok = 1; g_state_prog = p; } dbg_apply();
     if (g_state_q) { p = g_state_q; if (g_curp != p) prog_use(p); }   /* the specialised program apply_state chose */
     if (g_ubo) ubo_sync();   /* constants block (Nov 23): only the changed slots, shared by every program */
-    else if (p->cgen != g_vcgen) { glUniform4fv(u_c, 192, &g_vc[0][0]); p->cgen = g_vcgen; }   /* only when they changed (Milestone 81) */
+    else if (p->cgen != g_vcgen) {   /* only when they changed (Milestone 81); only the changed slots (Dec 14) */
+        u32 lo = 192, hi = 0, d = g_vcgen - p->cgen;
+        if (!p->cok) {   /* the array's element locations must follow one another (GL 4.3 says so; checked once per program) */
+            p->cok = 1; if (u_c < 0) p->cok = 2; else for (u32 i = 1; i < 192; i += 7) { char nm[12] = "u_c["; u32 q = 4; if (i >= 100) nm[q++] = (char)('0' + i / 100); if (i >= 10) nm[q++] = (char)('0' + i / 10 % 10); nm[q++] = (char)('0' + i % 10); nm[q++] = ']'; nm[q] = 0;
+                GLint l = glGetUniformLocation(p->id, nm); if (l != -1 && l != u_c + (GLint)i) { p->cok = 2; break; } } }
+        if (p->cok == 1 && p->cgen && d < 64 && !olddraw()) for (u32 g = p->cgen + 1; g != g_vcgen + 1; g++) { if (g_cl[g & 63].gen != g) { lo = 0; hi = 192; break; } if (g_cl[g & 63].lo < lo) lo = g_cl[g & 63].lo; if (g_cl[g & 63].hi > hi) hi = g_cl[g & 63].hi; }
+        else { lo = 0; hi = 192; }
+        if (hi > lo) glUniform4fv(u_c + (GLint)lo, (GLsizei)(hi - lo), &g_vc[lo][0]); p->cgen = g_vcgen; }
     *pp = p; return 1;
 }
 static int g_zon, g_zrun;
@@ -1741,6 +1753,11 @@ static void do_draw_imm(u32 mode, u32 n, f32 *v) {
     if (g_skip_draw) return;
     hud_squeeze(v, n, 64);
     if (g_cur_fb) g_cur_fb->gpu_frame = GetTickCount();
+    static GLuint vao_imm; static u32 imm_buf;   /* Dec 14: the ring with fixed attribute pointers; each draw starts on a 256-byte vertex (first = offset / 256) */
+    if (n * 256 + 256 <= SRING_SZ && sring_on() && !olddraw()) { g_sr_imm.off = (g_sr_imm.off + 255) & ~255u; u32 o = sring_put(&g_sr_imm, 0x8892, n * 256, v);
+        if (!vao_imm || imm_buf != g_sr_imm.buf) { if (!vao_imm) glGenVertexArrays(1, &vao_imm); imm_buf = g_sr_imm.buf; glBindVertexArray(vao_imm); glBindBuffer(0x8892, imm_buf);
+            for (u32 i = 0; i < 16; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, 4, 0x1406, 0, 256, (void *)(i * 16)); } }
+        glBindVertexArray(vao_imm); glDrawArrays(mode - 1, o / 256, n); probe_draw(0, mode, n, v); glBindVertexArray(g_vao); g_r->draws++; return; }
     glBindVertexArray(g_vao2); u32 voff = 0;
     if (n * 256 <= SRING_SZ && sring_on()) voff = sring_put(&g_sr_imm, 0x8892, n * 256, v);   /* streaming ring (Nov 23) */
     else { glBindBuffer(0x8892, g_vbo2); glBufferData(0x8892, n * 256, v, 0x88E0); }
@@ -3149,7 +3166,7 @@ int gl_pump(void) {
         case CMD_FLIP: do_flip(a[0]); break;
         case CMD_FENCE: g_r->fence_done = a[0]; break;
         case CMD_VSH: g_vstart = a[0] < 136 ? a[0] : 0; cpy(g_vprog, a + 1, 136 * 16); break;
-        case CMD_CONST: if (a[0] < 192 && a[0] + a[1] <= 192) { cpy(&g_vc[a[0]], a + 2, a[1] * 16); g_vcgen++; if (a[0] < g_cd_lo) g_cd_lo = a[0]; if (a[0] + a[1] > g_cd_hi) g_cd_hi = a[0] + a[1]; } break;
+        case CMD_CONST: if (a[0] < 192 && a[0] + a[1] <= 192) { cpy(&g_vc[a[0]], a + 2, a[1] * 16); g_vcgen++; g_cl[g_vcgen & 63].gen = g_vcgen; g_cl[g_vcgen & 63].lo = (u8)a[0]; g_cl[g_vcgen & 63].hi = (u8)(a[0] + a[1]); if (a[0] < g_cd_lo) g_cd_lo = a[0]; if (a[0] + a[1] > g_cd_hi) g_cd_hi = a[0] + a[1]; } break;
         case CMD_DRAW_IDX: do_draw_idx(a[0], a[1], a[2], a[3], (f32 *)(a + 4), a + 4 + 64); break;
         case CMD_DRAW_IMM: do_draw_imm(a[0], a[1], (f32 *)(a + 2)); break;
         case CMD_ZPASS: do_zpass(a[0], a[1]); break;

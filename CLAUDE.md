@@ -577,7 +577,16 @@ ealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
 - Brutus' dash (legs and left hand) stays on forward diagonals, the whole body turned toward the movement (`sf_brutus`: type +0x324 == 1; CSKILL enum 0x3BD810 = {name id, string, value}:
   0 none, 1 Brutus, 2 Flint, 3 Tex). Aiming gives the upright run. The other heroes take the run with hips turned on diagonals.
 
-### Name tags (Dec 14, v0.132; not yet seen on screen)
+### Name tags (Dec 14, v0.132; user: "they look good")
 - User: "add friendly gamer tags over their heads". Online, the other players' names over their heads: netsync.h `tags_send` (from cam_build: the head part +0x3E8 joint + 0.45 m,
   projected with our camera and the game's projection) -> RING ui[160..] -> bfgl.c `tags_draw` (green, dark outline, smaller / fainter far away, grey when dead, seen through walls).
   Names = what the lobby showed (lobby.h g_tag_nm). Picture only: mixing versions is fine. tagtest.txt = also over your own character; notags.txt = off.
+
+### Drawing speed and the falling camera (Dec 14, v0.133; not yet judged by the user)
+- Busy jungle (m05_a, ~2,000 draws/frame) showed ~35 fps with the game at 62: bfview 97-100% busy. perf_profile.txt: draw_idx 424, draw_imm 232, swap 127, zpass 92 ms/s.
+  (1) vsh_setup sent all 192 constants (3 KB, ~190 MB/s) whenever any changed; now only the union of the changed ranges since that program's last upload (g_cl, last 64
+  changes; locations u_c + i checked once per program, PROG.cok; prog_locs resets cgen/cok for reused slots). (2) Immediate draws use their own VAO with fixed pointers into
+  the streaming ring, each draw on a 256-byte vertex (first = offset / 256), instead of 32 attribute calls per draw. olddraw.txt (live) = both old. First look: 2,200 draws ~45-48 fps.
+  Next candidates: redundant attribute pointer calls in do_draw_idx, fewer per-draw uniform/state calls, multi-draw.
+- "Character jitters when jumping off high ramps": cam_build's pivot height smoothing (k = 12 dt) trailed a fall up to 0.6 m and then snapped, over and over. Now at most 8 cm
+  behind (input.c, py_s). nocamheightsmooth.txt = no smoothing.

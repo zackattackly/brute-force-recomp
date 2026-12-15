@@ -1495,7 +1495,7 @@ void cam_build(u8 *cam) {
     for (int k = 0; k < 3; k++) g_cam_state[k] += (goal[k] - g_cam_state[k]) * ease;
     static float py_s; static u8 *py_c; { float k6 = dt * 12.0f; if (k6 > 1.0f) k6 = 1.0f; float d6 = pos[1] - py_s;   /* the pivot height smoothed (~0.1 s): in specials
         the character's base position bobbed and the camera bounced with it (18 reversals, up to 6 cm a frame). Big moves (jumps, falls) are followed at once */
-        if (py_c != c || d6 > 0.6f || d6 < -0.6f || fattr_cached("nocamheightsmooth.txt") != 0xFFFFFFFF) py_s = pos[1]; else py_s += d6 * k6; py_c = c; }
+        if (py_c != c || d6 > 0.6f || d6 < -0.6f || fattr_cached("nocamheightsmooth.txt") != 0xFFFFFFFF) py_s = pos[1]; else { py_s += d6 * k6; if (pos[1] - py_s > 0.08f) py_s = pos[1] - 0.08f; else if (pos[1] - py_s < -0.08f) py_s = pos[1] + 0.08f; } py_c = c; }   /* Dec 14 (user: "weird lag when jumping off high ramps"): a fall trailed up to 0.6 m and then snapped, again and again; now at most 8 cm behind */
     float pv3[3] = {pos[0], py_s, pos[2]};
     float eye[3]; for (int k = 0; k < 3; k++) eye[k] = pv3[k] + (k == 1 ? g_cam_state[1] : 0.0f) + r[k] * g_cam_state[2] + b[k] * g_cam_state[0];
     float eye_want[3] = {eye[0], eye[1], eye[2]}, st_pivot[3] = {pos[0], py_s + g_cam_state[1], pos[2]};
