@@ -46,6 +46,8 @@ static int lb_all_ready(u32 *joined) {   /* everyone joined is ready, with diffe
     u32 j = 0, ok = 1, used = 0; for (u32 n = 1; n <= 8; n++) { u8 *r = lobby_rec(n); u32 v; if (!r || !(r[0] & 1)) continue; j++; if (!lb_get(r, &v)) continue;   /* an older version: cannot say it */
         if (!LB_READY(v) || (used >> LB_HERO(v) & 1)) ok = 0; used |= 1u << LB_HERO(v); }
     *joined = j; return ok && j > 0; }
+static char g_tag_nm[9][17];   /* Dec 14: each player's name as the lobby showed it, kept for the match (name tags) */
+const char *lb_tag_name(u32 n) { return n >= 1 && n <= 8 && g_tag_nm[n][0] ? g_tag_nm[n] : 0; }
 static void lobby_feed(void) {   /* RING ui[16..18], ui[32..95]: the roster for the viewer (bfgl.c roster_draw, lab_draw) */
     u32 *ui = gpu_ui(); if (!ui) return; u32 now = GetTickCount(); static int was; static char names[8][16];
     if (!menu_is_open(LOBBY_MENU)) { ui[16] = 0; ui[100] = 0; was = 0; return; }
@@ -66,7 +68,7 @@ static void lobby_feed(void) {   /* RING ui[16..18], ui[32..95]: the roster for 
         if (!loc) { static const char df[8] = "DEFAULT"; int d = 1; for (int i = 0; i < 8; i++) if (nm[i] != df[i]) d = 0;   /* the JOIN CAMPAIGN screen puts the profile's name over the gamer tag */
             if (d && names[n - 1][0]) for (int i = 0; i < 16; i++) nm[i] = names[n - 1][i]; else if (!d) for (int i = 0; i < 16; i++) names[n - 1][i] = nm[i]; }
         w[0] = fl; w[1] = con; w[2] = ch; for (int i = 0; i < 4; i++) { u32 x = 0; for (int b = 0; b < 4; b++) x |= (u32)(u8)nm[i * 4 + b] << (b * 8); w[3 + i] = x; }
-        cnt++; nm[16] = 0;
+        cnt++; nm[16] = 0; for (int i = 0; i < 17; i++) g_tag_nm[n][i] = nm[i];
         u32 sig = ((fl << 16 | (u32)r[0] << 4) ^ con << 8 ^ ch) + 1; if (sig != seen[n - 1]) { seen[n - 1] = sig; out("  [lobby] player "); dec(n); out(": "); out(nm[0] ? nm : "?"); out(" flags "); hex(fl); out(" game's "); hex(r[0]); out(" console "); dec(con); out(" hero "); dec(ch); out(lb_get(r, &v) ? "\r\n" : " (no lobby choice sent)\r\n"); } }
     { u8 *mt = menu_top(); u32 top = mt ? *(u32 *)(mt + 0x24) : 0; static u32 last_top; ui[18] = top;   /* Dec 7: the menu on top (the viewer hides the lab while another one is) */
       if (top != last_top) { last_top = top; out("  [lobby] top menu "); hex(top); out("\r\n"); } }

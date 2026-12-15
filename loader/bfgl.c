@@ -2012,6 +2012,39 @@ static void hint_draw(s32 cw, s32 ch) {
     glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex); glUniform1i(u_t, 0); glUniform1f(u_a, a);
     glUniform4f(u_r, x0 / cw * 2.0f - 1.0f, y0 / ch * 2.0f - 1.0f, x1 / cw * 2.0f - 1.0f, y1 / ch * 2.0f - 1.0f);
     glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; }
+/* ---- name tags (Dec 14, user: "add friendly gamer tags over their heads"): the other players' gamer tags over their heads online (input.c / netsync.h tags_send:
+   RING ui[160..]). Green with a dark outline, a little smaller and fainter far away; grey for a dead one. One picture per tag, remade when its name or the window changes. */
+static void tags_draw(s32 cw, s32 ch) {
+    u32 t0 = g_r->ui[160]; if (!t0 || (s32)(GetTickCount() - t0) > 250 || g_scr[2] <= 0 || g_scr[3] <= 0) return; u32 n = g_r->ui[161]; if (n > 7) n = 7; if (!n) return;
+    static GLuint prog, tex[7]; static GLint u_r, u_t, u_a; static u32 sig[7]; static s32 TW[7], TH[7]; static void *dc, *font; static s32 fh_was;
+    if (!prog) {
+        GLuint vs = compile(0x8B31, "#version 130\nuniform vec4 r; out vec2 uv;\nvoid main() { vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); uv = vec2(q.x, 1.0 - q.y); gl_Position = vec4(mix(r.xy, r.zw, q), 0.0, 1.0); }\n");
+        GLuint fs = compile(0x8B30, "#version 130\nuniform sampler2D t; uniform float a; in vec2 uv; out vec4 o;\nvoid main() { vec4 c = texture(t, uv); o = vec4(c.rgb, c.a * a); }\n");
+        if (!vs || !fs) { prog = 0xFFFFFFFF; return; }
+        prog = glCreateProgram(); glAttachShader(prog, vs); glAttachShader(prog, fs); glBindFragDataLocation(prog, 0, "o"); glLinkProgram(prog);
+        u_r = glGetUniformLocation(prog, "r"); u_t = glGetUniformLocation(prog, "t"); u_a = glGetUniformLocation(prog, "a"); }
+    if (prog == 0xFFFFFFFF) return;
+    s32 fh = g_scr[3] / 34; if (fh < 13) fh = 13;
+    if (!dc) dc = CreateCompatibleDC(0); if (fh != fh_was) { fh_was = fh; if (font) DeleteObject(font); font = CreateFontA(-fh, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED */, 0, "Arial"); for (int i = 0; i < 7; i++) sig[i] = 0; }
+    f32 sx = g_scr[2] / 640.0f, sy = g_scr[3] / 480.0f;
+    glViewport(0, 0, cw, ch); glUseProgram(prog); glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303); glActiveTexture(0x84C0); glUniform1i(u_t, 0);
+    for (u32 i = 0; i < n; i++) { u32 *w = g_r->ui + 164 + i * 8; char txt[17]; int L = 0; for (int k = 0; k < 16; k++) { char c = (char)(w[4 + k / 4] >> (k % 4 * 8)); if (!c) break; txt[L++] = c; } txt[L] = 0; if (!L) continue;
+        u32 dead = w[2] & 1, s = 2166136261u; for (int k = 0; k < L; k++) s = (s ^ (u8)txt[k]) * 16777619u; s ^= dead * 7919u + 1;
+        if (s != sig[i]) { sig[i] = s; SelectObject(dc, font); s32 sz[2] = {0, 0}; GetTextExtentPoint32A(dc, txt, L, sz); s32 o = fh / 8 + 1, W = sz[0] + o * 2 + 4, H = sz[1] + o * 2 + 2; u32 *bits = 0;
+            PF_BMIH bi = {sizeof bi, W, -H, 1, 32, 0, 0, 0, 0, 0, 0}; void *bm = CreateDIBSection(dc, &bi, 0, (void **)&bits, 0, 0); if (!bm || !bits) { sig[i] = 0; continue; }
+            void *ob = SelectObject(dc, bm); for (s32 k = 0; k < W * H; k++) bits[k] = 0; SetBkMode(dc, 1); SetTextColor(dc, 0x00FFFFFF); TextOutA(dc, o + 2, o + 1, txt, L);
+            static u8 cov[4096 * 4]; if (W * H > (s32)sizeof cov) { SelectObject(dc, ob); DeleteObject(bm); continue; } for (s32 k = 0; k < W * H; k++) cov[k] = (u8)(bits[k] & 0xFF);
+            u32 fr = dead ? 170 : 120, fg = dead ? 170 : 255, fb = dead ? 170 : 140;   /* friendly green */
+            for (s32 y = 0; y < H; y++) for (s32 x = 0; x < W; x++) { u32 f = cov[y * W + x], e = 0; for (s32 dy = -o; dy <= o; dy++) for (s32 dx = -o; dx <= o; dx++) { s32 X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < W && Y < H && cov[Y * W + X] > e) e = cov[Y * W + X]; }
+                u32 al = f > e ? f : e; al = al * 230 / 255; if (f > al) al = f; bits[y * W + x] = al << 24 | (fr * f / 255) << 16 | (fg * f / 255) << 8 | (fb * f / 255); }
+            if (!tex[i]) { glGenTextures(1, &tex[i]); glBindTexture(0x0DE1, tex[i]); glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F); }
+            glBindTexture(0x0DE1, tex[i]); glTexImage2D(0x0DE1, 0, 0x8058, W, H, 0, 0x80E1 /* BGRA */, 0x1401, bits); TW[i] = W; TH[i] = H; SelectObject(dc, ob); DeleteObject(bm); }
+        if (!tex[i] || TW[i] <= 0) continue;
+        s32 gx = (s32)(w[0] >> 16) - 40, gy = (s32)(w[0] & 0xFFFF) - 20; f32 d = w[1] / 100.0f, k = d < 8 ? 1.0f : 8.0f / d; if (k < 0.6f) k = 0.6f; f32 a = d < 60 ? 1.0f : d > 120 ? 0.35f : 1.0f - (d - 60) / 60 * 0.65f;
+        f32 x = g_scr[0] + gx * sx, yb = g_scr[1] + g_scr[3] - gy * sy, ww = TW[i] * k, hh = TH[i] * k, x0 = x - ww * 0.5f, y0 = yb, x1 = x0 + ww, y1 = y0 + hh;
+        glBindTexture(0x0DE1, tex[i]); glUniform1f(u_a, a); glUniform4f(u_r, x0 / cw * 2.0f - 1.0f, y0 / ch * 2.0f - 1.0f, x1 / cw * 2.0f - 1.0f, y1 / ch * 2.0f - 1.0f);
+        glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); }
+    glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; }
 static void ms_draw(s32 cw, s32 ch) {   /* (inside present_tex, default framebuffer bound) */
     static GLuint prog, tex; static GLint u_r, u_t; static u32 sig; static s32 W, H; static u32 *bits; static u8 *px; static void *dc, *bm, *font;
     if (!gl_ms_open() || g_scr[2] <= 0 || g_scr[3] <= 0) return;
@@ -2645,6 +2678,7 @@ static void present_tex(GLuint tex, u32 w, u32 h) {
     if (!g_present_movie) roster_draw(cw, ch);   /* Dec 7: the lobby roster */
     if (!g_present_movie) rn_hint_draw(cw, ch);   /* Dec 8: R  Rename on the PROFILES screen */
     if (!g_present_movie) class_draw(cw, ch);   /* Dec 8: the edit class panel */
+    if (!g_present_movie) tags_draw(cw, ch);   /* Dec 14: name tags over the other players */
     if (!g_present_movie) hint_draw(cw, ch);   /* Dec 6: the zoom hint */
     if (!g_present_movie && g_r->pad[58] && (s32)(now - g_r->pad[58]) >= 0 && (s32)(now - g_r->pad[58]) < 300) {   /* Dec 6: Flint's special (single player) hides the reticle behind the lock box;
             our own ring at the reticle (320, 192), its radius the shots' spread (pad[54]: 0.8 aiming .. 1.25 hip) */

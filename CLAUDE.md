@@ -576,3 +576,8 @@ ealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
   about the aim's forward axis so the gun keeps its direction). A gun that is not in the hands and hangs below the hips goes with the legs (`sf_holster`). Not yet judged.
 - Brutus' dash (legs and left hand) stays on forward diagonals, the whole body turned toward the movement (`sf_brutus`: type +0x324 == 1; CSKILL enum 0x3BD810 = {name id, string, value}:
   0 none, 1 Brutus, 2 Flint, 3 Tex). Aiming gives the upright run. The other heroes take the run with hips turned on diagonals.
+
+### Name tags (Dec 14, v0.132; not yet seen on screen)
+- User: "add friendly gamer tags over their heads". Online, the other players' names over their heads: netsync.h `tags_send` (from cam_build: the head part +0x3E8 joint + 0.45 m,
+  projected with our camera and the game's projection) -> RING ui[160..] -> bfgl.c `tags_draw` (green, dark outline, smaller / fainter far away, grey when dead, seen through walls).
+  Names = what the lobby showed (lobby.h g_tag_nm). Picture only: mixing versions is fine. tagtest.txt = also over your own character; notags.txt = off.

@@ -1527,6 +1527,7 @@ void cam_build(u8 *cam) {
                             static u32 nl; if (nl++ < 30) { out("  [cover] target "); hex((u32)tg); out(" covered "); dec(cov); out("/9: let go\r\n"); } } } else bad_t = 0; } }
                 else pd[96] = 0; } else pd[96] = 0; }
         else if (pd) pd[96] = 0; }
+    { void tags_send(const float *, const float *, const float *, const float *, const float *); if (g_proj_t) tags_send(eye, r, u, b, g_projB[g_proj_i & 1]); }   /* Dec 14: name tags over the other players */
     {   /* probe (the target box): during a lock-on special, every 300 ms: each field of the targeting object (g_rt, type 16) holding a
            character, with that character's screen position (x, y of 640x480), and the target shots go to - which field is the box? */
         static u32 tb, nb; u32 nw = GetTickCount(); u8 *rt0 = (u8 *)g_rt;

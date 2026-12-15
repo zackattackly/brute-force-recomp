@@ -579,3 +579,23 @@ static void net_patch(void) {
     if (*(u8 *)0x1EF61B == 0xC7 && *(u8 *)0x1EF61D == 0x30 && *(u32 *)0x1EF61E == 4000) { *(u32 *)0x1EF61E = 15000; out("Online: a silent player is dropped after 15 s (was 4 s)\r\n"); }
     else out("Online: silent-player limit NOT changed (bytes differ)\r\n");
     g_replay = fattr_cached("netreplay.txt") != 0xFFFFFFFF; if (g_replay) { char t[4] = {0}; DWORD w = 0; HANDLE h = CreateFileA("netreplay.txt", 0x80000000, 1, 0, 3, 0x80, 0); if (h != (HANDLE)-1) { ReadFile(h, t, 2, &w, 0); CloseHandle(h); } if (w > 1 && t[1] > '0' && t[1] <= '9') g_shift = (u32)(t[1] - '0'); if (w && t[0] >= '0' && t[0] <= '9') g_rep_var = (u32)(t[0] - '0'); if (w && t[0] >= 'A' && t[0] <= 'F') g_rep_var = (u32)(t[0] - 'A' + 10); out("Replay variant "); dec(g_rep_var); out(" "); g_nettest = 1; hook_call(0x1F0C3F, 0x1F2CF0, off_stub); out("Replay test (netreplay.txt)\r\n"); } }
+/* Dec 14 (user: "add friendly gamer tags over their heads"): online, the other players' gamer tags over their characters. Picture only. RING ui[160] = tick | 1,
+   ui[161] = count, from ui[164] 8 words a tag: x << 16 | y (the 640 x 480 picture), distance in cm, flags (1 dead), name (4 words). tagtest.txt = also over your own
+   character (to test alone); notags.txt = off. Drawn by bfgl.c tags_draw. */
+const char *lb_tag_name(u32 n);
+void tags_send(const float *eye, const float *r, const float *u, const float *b, const float *P) {
+    u32 *ui = gpu_ui(); if (!ui) return; static u32 off = 2, test, tl; u32 now = GetTickCount(); if (off == 2 || now - tl > 1000) { tl = now; off = fattr_cached("notags.txt") != 0xFFFFFFFF; test = fattr_cached("tagtest.txt") != 0xFFFFFFFF; }
+    ui[161] = 0; if (off || !g_online) { ui[160] = 0; return; }
+    float V[16], VP[16]; const float *ax[3] = {r, u, b}; for (int q = 0; q < 3; q++) { for (int k = 0; k < 3; k++) V[q * 4 + k] = ax[q][k]; V[q * 4 + 3] = -(ax[q][0] * eye[0] + ax[q][1] * eye[1] + ax[q][2] * eye[2]); } V[12] = V[13] = V[14] = 0; V[15] = 1;
+    for (int q = 0; q < 4; q++) for (int k = 0; k < 4; k++) { float a = 0; for (int m = 0; m < 4; m++) a += P[q * 4 + m] * V[m * 4 + k]; VP[q * 4 + k] = a; }
+    u32 cnt = 0; static u32 nl;
+    for (u32 n = 1; n <= 8 && cnt < 7; n++) { u8 *c = g_np[n].c; if (!c || (c == (u8 *)g_player_char && !test) || !readable(c, 0x800) || g_step() - g_np[n].step > 60) continue;
+        float *x = char_xf(c), H[3] = {x[9], x[10] + 1.45f, x[11]}; u8 *hp = *(u8 **)(c + 0x3E8); if ((u32)hp > 0x80000000u && readable(hp + 0x38, 12)) { float *J = (float *)(hp + 0x38); H[0] = J[0]; H[1] = J[1] + 0.45f; H[2] = J[2]; }
+        float cl[4]; for (int q = 0; q < 4; q++) { cl[q] = VP[q * 4 + 3]; for (int k = 0; k < 3; k++) cl[q] += VP[q * 4 + k] * H[k]; } if (!(cl[3] > 0.3f)) continue;
+        float sx = 320 + 320 * cl[0] / cl[3], sy = 240 - 240 * cl[1] / cl[3]; if (!(sx > -40 && sx < 680 && sy > -20 && sy < 500)) continue;
+        float d2 = 0; for (int k = 0; k < 3; k++) d2 += (H[k] - eye[k]) * (H[k] - eye[k]); u32 dist = (u32)(sqrt_(d2) * 100.0f);
+        const char *nm = lb_tag_name(n); char t[16]; int L = 0; if (nm) for (; L < 16 && nm[L]; L++) t[L] = nm[L]; else { const char *d = "PLAYER "; for (; d[L]; L++) t[L] = d[L]; t[L++] = (char)('0' + n); } for (int i = L; i < 16; i++) t[i] = 0;
+        u32 *w = ui + 164 + cnt * 8; s32 ix = (s32)sx + 40, iy = (s32)sy + 20; w[0] = (u32)ix << 16 | (u32)iy; w[1] = dist; w[2] = *(float *)(c + 0x54) > 0 ? 0 : 1;
+        for (int i = 0; i < 4; i++) { u32 v = 0; for (int k = 0; k < 4; k++) v |= (u32)(u8)t[i * 4 + k] << (k * 8); w[4 + i] = v; } cnt++;
+        if (nl < 20 && (now & 0x7FF) < 20) { nl++; out("  [tags] player "); dec(n); out(" "); out(nm ? nm : "?"); out(" at "); dec((u32)ix - 40); out(","); dec((u32)iy - 20); out(" distance cm "); dec(dist); out(g_crlf); } }
+    ui[161] = cnt; ui[160] = now | 1; }
