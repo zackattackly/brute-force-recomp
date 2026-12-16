@@ -229,15 +229,19 @@ static const char *key_cap(u32 vk, char *b) {   /* a key cap's label: at most 4 
     if (vk >= 0x60 && vk <= 0x69) { b[0] = 'N'; b[1] = (char)('0' + vk - 0x60); b[2] = 0; return b; }
     if (vk >= 0x70 && vk <= 0x7B) { u32 f = vk - 0x6F; b[0] = 'F'; if (f >= 10) { b[1] = '1'; b[2] = (char)('0' + f - 10); b[3] = 0; } else { b[1] = (char)('0' + f); b[2] = 0; } return b; }
     b[0] = '?'; b[1] = 0; return b; }
+static u8 g_playout[16] = {0, 1, 2, 3, 5, 4, 9, 7, 8, 6, 10, 11, 12, 13, 14, 15}; static u32 g_pctl, g_pps;   /* the controller (pad.h) */
 static void kb_poll(void) {   /* keybinds.txt (input.c writes it; Pause/START is always Esc) and nokeyicons.txt, once a second */
-    static u32 tl; u32 now = GetTickCount(); if (now - tl < 1000) return; tl = now;
+    static u32 tl, pl; u32 now = GetTickCount(), ps = 0;
+    u8 lay[16]; for (u32 i = 0; i < 16; i++) lay[i] = (u8)i; lay[4] = 5; lay[5] = 4;   /* Dec 15: the controller's buttons: in play the player's layout, in the menus the usual ones (as padmap.h pm_apply) */
+    if (g_r && g_r->ui[222]) { int gl_gameplay(void); if (gl_gameplay()) for (u32 i = 0; i < 16; i++) lay[i] = (u8)(g_r->ui[224 + i / 4] >> (i % 4 * 8)) & 15; ps = 1 | (g_r->ui[220] == 2) << 1; for (u32 i = 0; i < 16; i++) ps = (ps ^ lay[i]) * 16777619u; }
+    if (ps == pl && now - tl < 1000) return; tl = now; pl = ps;
     u8 v[22]; for (int i = 0; i < 22; i++) v[i] = g_kbv[i];
     HANDLE f = CreateFileA("keybinds.txt", 0x80000000, 1, 0, 3, 0x80, 0);
     if (f != (HANDLE)-1) { char s[600]; DWORD n = 0; ReadFile(f, s, sizeof s - 1, &n, 0); CloseHandle(f); u32 k = 0, x = 0; int any = 0;
         for (DWORD i = 0; i <= n && k < 22; i++) { char c = i < n ? s[i] : 10; if (c >= '0' && c <= '9') { x = x * 10 + (u32)(c - '0'); any = 1; } else if (c == 10) { if (any && x > 0 && x < 256) v[k] = (u8)x; k++; x = 0; any = 0; } else if (c == '#') { while (i < n && s[i] != 10) i++; i--; } } }
     v[13] = 0x1B;
-    u32 on = GetFileAttributesA("nokeyicons.txt") == 0xFFFFFFFF, sig = 2166136261u; for (int i = 0; i < 22; i++) sig = (sig ^ v[i]) * 16777619u; sig ^= on;
-    if (sig != g_kb_sig) { g_kb_sig = sig; for (int i = 0; i < 22; i++) g_kbv[i] = v[i]; g_keyicons = on;
+    u32 on = GetFileAttributesA("nokeyicons.txt") == 0xFFFFFFFF, sig = 2166136261u; for (int i = 0; i < 22; i++) sig = (sig ^ v[i]) * 16777619u; sig ^= on; sig = (sig ^ ps) * 16777619u;
+    if (sig != g_kb_sig) { g_kb_sig = sig; for (int i = 0; i < 22; i++) g_kbv[i] = v[i]; g_keyicons = on; g_pctl = ps != 0; g_pps = g_r && g_r->ui[220] == 2; for (u32 i = 0; i < 16; i++) g_playout[i] = lay[i];
         for (u32 i = 0; i < NTC; i++) if (g_tc[i].tex && ((g_tc[i].w == 128 && g_tc[i].h == 256) || (g_tc[i].w == 256 && g_tc[i].h == 512))) g_tc[i].hash ^= 0x13579BDF; } }   /* the sheets are decoded again */
 /* the button cells of the sheet (x0, y0, x1, y1 inclusive) and the binding each shows (index into g_kbv) */
 static const struct { u8 x0, y0, x1, y1, kb; } g_cells[] = {
@@ -251,6 +255,7 @@ static const struct { u8 x0, y0, x1, y1, kb; } g_cells[] = {
     {0, 138, 15, 150, 17}, {34, 136, 47, 151, 16}, {66, 138, 81, 150, 18}, {0, 153, 13, 168, 15} };
 #define KS 4   /* the sharper copy's scale */
 static u32 g_keysheet[128 * KS * 256 * KS];
+static void cap_label(u32 *dst, u32 pitch, u32 w, u32 h, const char *label, f32 size);
 static void keycap(u32 *dst, u32 pitch, u32 w, u32 h, const char *label) {   /* a dark rounded key cap with a light rim and the label in white */
     u32 r = (w < h ? w : h) / 4; if (r < 2) r = 2;
     /* Dec 8 (user: "a bit jagged"): the rounded outline and the rim are anti-aliased, 4x4 samples per pixel */
@@ -285,6 +290,8 @@ static void keycap(u32 *dst, u32 pitch, u32 w, u32 h, const char *label) {   /* 
                 u32 ax = bx + bw2 + (w - bx - bw2) / 2, ah = h / 5, ay = m == 6 ? by + bh2 / 4 : by + bh2 * 3 / 4;
                 for (u32 k = 0; k < ah; k++) { u32 row = m == 6 ? ay - ah / 2 + k : ay + ah / 2 - k, half = k * (w - bx - bw2) / (2 * ah) + 1; for (u32 x = ax - half; x <= ax + half && x < w; x++) if (row < h) dst[row * pitch + x] = 0xFFFFFFFF; } }
             return; } }
+    cap_label(dst, pitch, w, h, label, 0.80f); }
+static void cap_label(u32 *dst, u32 pitch, u32 w, u32 h, const char *label, f32 size) {
     /* the label: drawn white on black with GDI into a small bitmap, its brightness used as coverage */
     static void *dc; static u32 *bits; static u32 bw, bh; void *bmp = 0;
     if (!dc) dc = CreateCompatibleDC(0);
@@ -295,7 +302,7 @@ static void keycap(u32 *dst, u32 pitch, u32 w, u32 h, const char *label) {   /* 
     int len = 0, issym = 0; u16 wl[8]; while (label[len] && len < 7) { u8 c = (u8)label[len]; if (c >= 0x10 && c <= 0x19) { wl[len] = sym[c - 0x10]; issym = 1; } else wl[len] = c; len++; }
     const char *face = issym ? "Segoe UI Symbol" : len >= 4 ? "Arial Narrow" : "Arial";   /* symbols; four letters in the narrow face */
     /* the label as large as fits (inside the rim), heavy weight */
-    int fh = (int)(h * 0.80f), tw = 0; void *font = 0;
+    int fh = (int)((size < 0.7f && w < h ? w : h) * size), tw = 0; void *font = 0;
     for (; fh >= 6; fh--) { if (font) DeleteObject(font); font = CreateFontA(-fh, 0, 0, 0, 900, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED */, 0, face);
         SelectObject(dc, font); s32 sz[2]; GetTextExtentPoint32W(dc, wl, len, sz); tw = sz[0]; if (sz[0] <= (s32)(w * 0.86f) && sz[1] <= (s32)(h * 1.05f)) break; }
     SetBkMode(dc, 1); SetTextColor(dc, 0x00FFFFFF);
@@ -311,10 +318,13 @@ static void keycap(u32 *dst, u32 pitch, u32 w, u32 h, const char *label) {   /* 
         u32 rb = ((o >> 16) & 255) * (255 - a) / 255 + a, gb = ((o >> 8) & 255) * (255 - a) / 255 + a, bb = (o & 255) * (255 - a) / 255 + a, al = (o >> 24) > a ? (o >> 24) : a;
         *p = al << 24 | rb << 16 | gb << 8 | bb; }
     SelectObject(dc, ob); DeleteObject(bmp); if (font) DeleteObject(font); (void)tw; (void)bw; (void)bh; }
+static f32 ms_sqrt(f32 v);
+#include "pad.h"
 static void keysheet_build(const u32 *src) {   /* src: the decoded 128x256 sheet */
     for (u32 y = 0; y < 256 * KS; y++) for (u32 x = 0; x < 128 * KS; x++) g_keysheet[y * 128 * KS + x] = src[(y / KS) * 128 + x / KS];
     for (u32 i = 0; i < sizeof g_cells / sizeof g_cells[0]; i++) {
         u32 x0 = g_cells[i].x0, y0 = g_cells[i].y0, w = g_cells[i].x1 - x0 + 1, h = g_cells[i].y1 - y0 + 1; char b[8];
+        if (g_pctl) { padcap(&g_keysheet[y0 * KS * 128 * KS + x0 * KS], 128 * KS, w * KS, h * KS, pad_of_kb(g_cells[i].kb)); continue; }   /* the controller plays: its buttons */
         keycap(&g_keysheet[y0 * KS * 128 * KS + x0 * KS], 128 * KS, w * KS, h * KS, key_cap(g_cells[i].kb == 6 ? 0x1B : g_kbv[g_cells[i].kb == 7 ? 21 : g_cells[i].kb], b)); } }   /* B (Back) shows Esc: Esc is Back in the menus (input.c) */
 
 /* the second, bigger button sheet (256x512, content hash 0x255B36DC): the HUD messages ("Y switch to ...") take their icons from it.
@@ -332,6 +342,7 @@ static void keysheet2_build(const u32 *src) {
     for (u32 i = 0; i < sizeof g_cells2 / sizeof g_cells2[0]; i++) {
         u32 x0 = g_cells2[i].x0, y0 = g_cells2[i].y0, w = g_cells2[i].x1 - x0 + 1, h = g_cells2[i].y1 - y0 + 1; char b[8]; u32 k = g_cells2[i].kb;
         for (u32 y = 0; y < h * KS2; y++) for (u32 x = 0; x < w * KS2; x++) g_keysheet2[(y0 * KS2 + y) * 256 * KS2 + x0 * KS2 + x] = 0;   /* the icon cleared */
+        if (g_pctl) { padcap(&g_keysheet2[y0 * KS2 * 256 * KS2 + x0 * KS2], 256 * KS2, w * KS2, h * KS2, pad_of_kb(k)); continue; }
         keycap(&g_keysheet2[y0 * KS2 * 256 * KS2 + x0 * KS2], 256 * KS2, w * KS2, h * KS2, key_cap(k == 6 ? 0x1B : g_kbv[k == 7 ? 21 : k], b)); } }
 /* Dec 8 (user: "the new R prompt looks much better than the other text"): the game's three font sheets (256x512: menu font, the two-size
    font, the title font; hashes from texdump\) are rebuilt at 4x when they load: Catmull-Rom upscaling (separable), then every channel's
@@ -1835,7 +1846,7 @@ static void do_clear(u32 flags) {
 static void *g_dc; static void *g_wnd;
 static u32 g_last_save;
 /* F12 in the window (Milestone 87): the next presented picture is also saved as shotN.bmp */
-volatile int g_shot_req; static u32 g_shot_n;
+volatile int g_shot_req, g_win_shot; static u32 g_shot_n;
 static const char *g_save_name = "frame.bmp";
 static void save_frame(FB *f) {
     static u32 px[640 * 480]; static u8 h[54];
@@ -1969,12 +1980,12 @@ static void perf_draw(s32 cw, s32 ch) {   /* the panel in the top-left corner (i
    described there). Here: three sliders painted into a picture at the window's own resolution (again only when something changed) and
    laid over the panel, and the mouse. Positions are in the 640x480 frame: panel (85, 60), rows 55 apart, the track from MS_X0 to MS_X1. */
 #define MS_BX 95.0f
-#define MS_BY 132.0f
+#define MS_BY 122.0f
 #define MS_BW 450.0f
-#define MS_BH 160.0f
+#define MS_BH 200.0f
 #define MS_X0 225.0f
 #define MS_X1 480.0f
-#define MS_ROW(i) (157.0f + 55.0f * (i))   /* the middle of row i */
+#define MS_ROW(i) (142.0f + 26.0f * (i) + ((i) > 2 ? 30.0f : 0.0f))   /* Dec 15: 0..2 the mouse, 3..5 the controller */    /* the middle of row i */
 int gl_paused(void) { u32 t = g_r ? g_r->pad[126] : 0; s32 age = (s32)(GetTickCount() - t); return t && age < 300; }   /* the pause menu is up (input.c ms_screen) */
 int gl_ms_open(void) { u32 t = g_r ? g_r->pad[121] : 0; s32 age = (s32)(GetTickCount() - t); return t && age < 300; }
 static void ms_send(u32 row, u32 val) { static u32 n; if (!n) n = g_r->pad[120] >> 16; n = (n + 1) & 0xFFFF; g_r->pad[120] = n << 16 | row << 8 | val; }
@@ -1982,7 +1993,7 @@ int gl_ms_mouse(u32 m, u32 wp, s32 cx, s32 cy) {   /* a mouse message while the 
     static int drag = -1; if (!gl_ms_open()) { drag = -1; return 0; }
     if (m != 0x0200 && m != 0x0201 && m != 0x0202 && m != 0x0204) return 0;
     if (g_scr[2] <= 0 || g_scr[3] <= 0) return 1; f32 x = (cx - g_scr[0]) * 640.0f / g_scr[2], y = (cy - (g_scr[5] - g_scr[1] - g_scr[3])) * 480.0f / g_scr[3]; int row = -1;
-    for (int i = 0; i < 3; i++) if (x >= MS_BX && x <= MS_BX + MS_BW && y >= MS_ROW(i) - 26 && y < MS_ROW(i) + 26) row = i;
+    for (int i = 0; i < 6; i++) if (x >= MS_BX && x <= MS_BX + MS_BW && y >= MS_ROW(i) - 13 && y < MS_ROW(i) + 13) row = i;
     if (m == 0x0202 || (m == 0x0200 && !(wp & 1))) drag = -1;
     if (m == 0x0204) { ms_send(255, 0); return 1; }                                           /* right click: back */
     if (m == 0x0201) { if (x >= 85 && x <= 225 && y >= 386 && y <= 418) { ms_send(255, 0); return 1; }   /* the Accept hint */
@@ -2077,27 +2088,27 @@ static void ms_draw(s32 cw, s32 ch) {   /* (inside present_tex, default framebuf
     if (w != W || h != H) {   /* the window changed: new pictures */
         if (dc) DeleteDC(dc); if (font) DeleteObject(font); if (bm) DeleteObject(bm);
         W = w; H = h; sig = 0; bits = 0; dc = CreateCompatibleDC(0); PF_BMIH bi = {sizeof bi, w, -h, 1, 32, 0, 0, 0, 0, 0, 0}; bm = CreateDIBSection(dc, &bi, 0, (void **)&bits, 0, 0);
-        font = CreateFontA(-(s32)(18 * sy), 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED_QUALITY */, 0, "Arial"); if (bm) SelectObject(dc, bm); SelectObject(dc, font); SetBkMode(dc, 1); SetTextColor(dc, 0xFFFFFF);
+        font = CreateFontA(-(s32)(16 * sy), 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED_QUALITY */, 0, "Arial"); if (bm) SelectObject(dc, bm); SelectObject(dc, font); SetBkMode(dc, 1); SetTextColor(dc, 0xFFFFFF);
         if (px) VirtualFree(px, 0, 0x8000); px = VirtualAlloc(0, (u32)w * (u32)h * 4, 0x3000, 4); }
     if (!bits || !px) return;
-    u32 cur = g_r->pad[122], val[3]; u32 s = cur + 1; for (int i = 0; i < 3; i++) { val[i] = g_r->pad[123 + i]; s = s * 2003 + val[i]; }
+    u32 cur = g_r->pad[122], val[6]; u32 s = cur + 1; for (int i = 0; i < 6; i++) { val[i] = i < 3 ? g_r->pad[123 + i] : g_r->ui[225 + i]; s = s * 2003 + val[i]; }
     if (!tex) { glGenTextures(1, &tex); sig = 0; }
     glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex);
     if (s != sig) { sig = s;
         for (s32 i = 0; i < W * H; i++) bits[i] = 0;
-        for (u32 i = 0; i < 3; i++) { char t[12], *o = pf_num(t, val[i]); TextOutA(dc, (s32)((MS_X1 + 18 - MS_BX) * sx), (s32)((MS_ROW(i) - MS_BY - 10) * sy), t, (int)(o - t)); }
+        for (u32 i = 0; i < 6; i++) { char t[12], *o = pf_num(t, val[i]); TextOutA(dc, (s32)((MS_X1 + 18 - MS_BX) * sx), (s32)((MS_ROW(i) - MS_BY - 9) * sy), t, (int)(o - t)); }
         GdiFlush();
         for (s32 y = 0; y < H; y++) for (s32 x = 0; x < W; x++) {
-            f32 fx = MS_BX + (x + 0.5f) / sx, fy = MS_BY + (y + 0.5f) / sy; s32 i = (s32)((fy - MS_ROW(0) + 27.5f) / 55.0f); if (i < 0) i = 0; if (i > 2) i = 2;
+            f32 fx = MS_BX + (x + 0.5f) / sx, fy = MS_BY + (y + 0.5f) / sy; s32 i = 0; for (int j = 1; j < 6; j++) if (fy > MS_ROW(j) - 13) i = j;
             f32 dy = fy - MS_ROW(i), p[4] = {0, 0, 0, 0}; int on = (u32)i == cur;
-            if (on && dy > -18 && dy < 18) ms_blend(p, 0.35f, 0.65f, 0.95f, 0.16f);                        /* the chosen row */
+            if (on && dy > -12 && dy < 12) ms_blend(p, 0.35f, 0.65f, 0.95f, 0.16f);                        /* the chosen row */
             f32 v = val[i] > 100 ? 100 : val[i] < 1 ? 1 : (f32)val[i], kx = MS_X0 + (v - 1) * (MS_X1 - MS_X0) / 99.0f;
             f32 nx = fx < MS_X0 ? MS_X0 : fx > MS_X1 ? MS_X1 : fx, d = ms_sqrt((fx - nx) * (fx - nx) * u * u + dy * dy);   /* distance to the track's line */
-            ms_blend(p, 0.45f, 0.68f, 0.85f, (6.0f - d) * sy + 0.5f);                                      /* the track: outline, dark inside, filled up to the knob */
-            f32 in = (5.0f - d) * sy + 0.5f; ms_blend(p, 0.02f, 0.08f, 0.13f, in);
+            ms_blend(p, 0.45f, 0.68f, 0.85f, (5.0f - d) * sy + 0.5f);                                      /* the track: outline, dark inside, filled up to the knob */
+            f32 in = (4.0f - d) * sy + 0.5f; ms_blend(p, 0.02f, 0.08f, 0.13f, in);
             if (fx < kx) { f32 sh = 1.0f - (dy + 5.0f) * 0.045f; if (on) ms_blend(p, 0.42f * sh, 0.76f * sh, 1.0f * sh, in); else ms_blend(p, 0.12f * sh, 0.43f * sh, 0.59f * sh, in); }
             f32 kd = ms_sqrt((fx - kx) * (fx - kx) * u * u + dy * dy), ks = 0.95f - (dy + 10) * 0.018f;             /* the knob */
-            ms_blend(p, 0, 0, 0, ((11.5f - kd) * sy + 0.5f) * 0.6f); ms_blend(p, ks * (on ? 0.95f : 0.6f), ks * (on ? 0.99f : 0.75f), ks * (on ? 1.05f : 0.85f), (10.0f - kd) * sy + 0.5f);
+            ms_blend(p, 0, 0, 0, ((10.0f - kd) * sy + 0.5f) * 0.6f); ms_blend(p, ks * (on ? 0.95f : 0.6f), ks * (on ? 0.99f : 0.75f), ks * (on ? 1.05f : 0.85f), (8.5f - kd) * sy + 0.5f);
             { u32 c = bits[y * W + x] >> 8 & 255; if (c) ms_blend(p, on ? 0.84f : 0.6f, on ? 0.93f : 0.82f, 0.98f, c / 255.0f); }
             u8 *q = px + (y * W + x) * 4; for (int k = 0; k < 4; k++) { f32 z = p[k] > 1 ? 1 : p[k] < 0 ? 0 : p[k]; q[k] = (u8)(z * 255.0f + 0.5f); } }
         glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F);
@@ -2441,6 +2452,17 @@ typedef struct { s32 x0, y0, x1, y1; f32 r, g, b; } RoInk;
 static void ro_text(void *dc, void *font, RoInk *ink, int *ni, s32 x, s32 y, s32 h, const char *t, f32 r, f32 g, f32 b) {
     int n = 0; while (t[n]) n++; SelectObject(dc, font); TextOutA(dc, x, y, t, n);
     if (*ni < 24) { RoInk *k = ink + (*ni)++; k->x0 = x - 2; k->y0 = y - 1; k->x1 = 100000; k->y1 = y + h + 2; k->r = r; k->g = g; k->b = b; } }
+/* Dec 15 (user: "show button options for controllers too"): a row of controller buttons with their words, under the keyboard's row while a controller is connected
+   (also before it is touched). ro_pad puts the words down and notes the icon, ro_pad_blit draws the icons into the finished panel. */
+typedef struct { s32 x, y; u32 b; } RoPad;
+static s32 ro_pad(void *dc, void *font, RoInk *ink, int *ni, RoPad *pd, int *np, s32 x, s32 y, s32 h, s32 ic, u32 b, const char *t) {
+    if (*np < 8) { RoPad *p = pd + (*np)++; p->x = x; p->y = y + h / 2 - ic / 2 + 1; p->b = b; } x += ic + ic / 5; if (!t) return x;
+    ro_text(dc, font, ink, ni, x, y, h, t, 0.62f, 0.82f, 1.0f); s32 sz[2] = {0, 0}; int n = 0; while (t[n]) n++; GetTextExtentPoint32A(dc, t, n, sz); return x + sz[0] + ic * 3 / 5; }
+static void ro_pad_blit(u8 *px, s32 W, s32 H, const RoPad *pd, int np, s32 ic) {
+    static u32 c[96 * 96]; if (ic > 96 || ic < 6) return; g_pps = g_r->ui[220] == 2;
+    for (int i = 0; i < np; i++) { padcap(c, (u32)ic, (u32)ic, (u32)ic, pd[i].b);
+        for (s32 y = 0; y < ic; y++) for (s32 x = 0; x < ic; x++) { s32 X = pd[i].x + x, Y = pd[i].y + y; u32 v = c[y * ic + x]; f32 a = (v >> 24) / 255.0f; if (a <= 0 || X < 0 || Y < 0 || X >= W || Y >= H) continue;
+            u8 *q = px + (Y * W + X) * 4; for (int k = 0; k < 3; k++) q[k] = (u8)((v >> (16 - k * 8) & 255) * a + q[k] * (1 - a)); q[3] = (u8)(255 * a + q[3] * (1 - a)); } } }
 static void roster_draw(s32 cw, s32 ch) {
     static GLuint prog, tex; static GLint u_r, u_t; static u32 sig; static s32 W, H; static u32 *bits; static u8 *px; static void *dc, *bm, *fbig, *fmid, *fsmall;
     if (!g_r || g_scr[2] <= 0 || g_scr[3] <= 0) return; u32 t0 = g_r->ui[16]; if (!t0 || (s32)(GetTickCount() - t0) > 400) return; if (g_r->ui[18] && g_r->ui[18] != 0xE3366B5Du && !lobby_join()) return;
@@ -2464,12 +2486,12 @@ static void roster_draw(s32 cw, s32 ch) {
     int slot[4], ns = 0; u32 nready = 0, njoined = 0;
     for (int i = 0; i < 8; i++) { u32 f = g_r->ui[32 + i * 8]; if (!(f & 1)) continue; njoined++; if (f & 0x20) nready++; if (ns < 4) slot[ns++] = i; }
     u32 phase = ns < 4 ? GetTickCount() / 450 % 4 : 0;
-    u32 sg = 7 + phase * 977 + g_r->ui[19] * 7919 + g_r->ui[101] * 104729; for (int i = 0; i < 64; i++) sg = sg * 31 + g_r->ui[32 + i];   /* ui[19]: the hero prompt (input.c class_screen) */
+    u32 pkind = g_r->ui[220], sg = 7 + pkind * 5501 + phase * 977 + g_r->ui[19] * 7919 + g_r->ui[101] * 104729; for (int i = 0; i < 64; i++) sg = sg * 31 + g_r->ui[32 + i];   /* ui[19]: the hero prompt (input.c class_screen) */
     if (!tex) { glGenTextures(1, &tex); sig = 0; }
     glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex);
     if (sg != sig) { sig = sg;
         static const char *const cn[5] = {"Tex", "Brutus", "Hawk", "Flint", "Choosing..."};
-        RoInk ink[24]; int ni = 0; s32 namew[4] = {0, 0, 0, 0};
+        RoPad pd[8]; int np = 0; s32 ic = (s32)(14 * sy); RoInk ink[24]; int ni = 0; s32 namew[4] = {0, 0, 0, 0};
         for (s32 i = 0; i < W * H; i++) bits[i] = 0;
         s32 top = (s32)(40 * sy), cardh = (s32)(64 * sy), gap = (s32)(9 * sy), pad = (s32)(10 * sx), tx = pad + (s32)(12 * sx);
         ro_text(dc, fbig, ink, &ni, pad, (s32)(10 * sy), (s32)(18 * sy), "SQUAD", 0.80f, 0.93f, 1.0f);
@@ -2486,13 +2508,14 @@ static void roster_draw(s32 cw, s32 ch) {
             int rd = (pw[0] & 0x20) != 0;
             ro_text(dc, fsmall, ink, &ni, tx, y + (s32)(44 * sy), (s32)(11 * sy), rd ? "READY" : "NOT READY", rd ? 0.45f : 1.0f, rd ? 1.0f : 0.76f, rd ? 0.50f : 0.22f); }
         { char f[32]; int q = 0; f[q++] = (char)('0' + nready); const char *a2 = " of "; while (*a2) f[q++] = *a2++; f[q++] = (char)('0' + njoined); a2 = " ready"; while (*a2) f[q++] = *a2++; f[q] = 0;
-          u32 hp = g_r->ui[19]; int fl = (hp & 0x100) != 0;   /* Dec 9: ready waits for a hero (fl: a ready press was just held back); the prompt takes the count's line */
-          if (g_r->ui[101]) ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(40 * sy), (s32)(11 * sy), "Everyone is ready - starting...", 0.45f, 1.0f, 0.50f);
-          else if ((hp & 4) && njoined == 1 && solo_on()) ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(40 * sy), (s32)(11 * sy), "Press S to start alone", 0.45f, 1.0f, 0.50f);
-          else if (!(hp & 3)) ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(40 * sy), (s32)(11 * sy), f, 0.80f, 0.93f, 1.0f);
-          else ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(40 * sy), (s32)(11 * sy), (hp & 3) == 2 ? "Hero taken - press H for another" : "Pick a hero (H) to ready up",
+          u32 hp = g_r->ui[19]; int fl = (hp & 0x100) != 0; s32 yc = H - (s32)((pkind ? 52 : 40) * sy);   /* Dec 9: ready waits for a hero (fl: a ready press was just held back); the prompt takes the count's line */
+          if (g_r->ui[101]) ro_text(dc, fsmall, ink, &ni, pad, yc, (s32)(11 * sy), "Everyone is ready - starting...", 0.45f, 1.0f, 0.50f);
+          else if ((hp & 4) && njoined == 1 && solo_on()) ro_text(dc, fsmall, ink, &ni, pad, yc, (s32)(11 * sy), "Press S to start alone", 0.45f, 1.0f, 0.50f);
+          else if (!(hp & 3)) ro_text(dc, fsmall, ink, &ni, pad, yc, (s32)(11 * sy), f, 0.80f, 0.93f, 1.0f);
+          else ro_text(dc, fsmall, ink, &ni, pad, yc, (s32)(11 * sy), (hp & 3) == 2 ? "Hero taken - pick another" : "Pick a hero to ready up",
                               1.0f, fl ? 0.35f : 0.76f, fl ? 0.30f : 0.22f);
-          ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(24 * sy), (s32)(11 * sy), hp & 4 ? "Enter: not ready   H: hero   C: class" : "H: hero   C: edit class   Enter: ready", 0.62f, 0.82f, 1.0f); }
+          ro_text(dc, fsmall, ink, &ni, pad, H - (s32)((pkind ? 36 : 24) * sy), (s32)(11 * sy), hp & 4 ? "Enter: not ready   H: hero   C: loadout" : "H: hero   C: edit loadout   Enter: ready", 0.62f, 0.82f, 1.0f);
+          if (pkind) { s32 x = pad, y = H - (s32)(19 * sy), th = (s32)(11 * sy); x = ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, 3, "Hero"); x = ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, 2, "Loadout"); ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, 0, hp & 4 ? "Not ready" : "Ready"); } }
         GdiFlush();
         for (s32 i = 0; i < W * H * 4; i++) px[i] = 0;
         ro_fill(px, W, H, 0, 0, W, H, 0.015f, 0.04f, 0.09f, 0.88f);                                           /* the panel */
@@ -2516,6 +2539,7 @@ static void roster_draw(s32 cw, s32 ch) {
             for (int j = 0; j < ni; j++) if (y >= ink[j].y0 && y < ink[j].y1 && x >= ink[j].x0) { r = ink[j].r; g = ink[j].g; b = ink[j].b; break; }
             u8 *q = px + (y * W + x) * 4; f32 da = q[3] / 255.0f;
             q[0] = (u8)((r * k + q[0] / 255.0f * (1 - k)) * 255); q[1] = (u8)((g * k + q[1] / 255.0f * (1 - k)) * 255); q[2] = (u8)((b * k + q[2] / 255.0f * (1 - k)) * 255); q[3] = (u8)((k + da * (1 - k)) * 255); }
+        ro_pad_blit(px, W, H, pd, np, ic);
         glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F);
         glTexImage2D(0x0DE1, 0, 0x8058, W, H, 0, 0x1908, 0x1401, px); }
     glViewport(0, 0, cw, ch); glUseProgram(prog); glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303); glUniform1i(u_t, 0);
@@ -2574,7 +2598,7 @@ static void class_draw(s32 cw, s32 ch) {
         if (px) VirtualFree(px, 0, 0x8000); px = VirtualAlloc(0, (u32)w * (u32)h * 4, 0x3000, 4); }
     if (!bits || !px) return;
     u32 hero = g_r->ui[21] & 3, sel = g_r->ui[22] & 1, wa = g_r->ui[23], wb = g_r->ui[24], onl = g_r->ui[25];
-    u32 sg = 11 + hero * 7 + sel * 131 + wa * 1009 + wb * 30011 + onl * 7 + (u32)pk * 900001;
+    u32 pkind = g_r->ui[220], sg = 11 + pkind * 5501 + hero * 7 + sel * 131 + wa * 1009 + wb * 30011 + onl * 7 + (u32)pk * 900001;
     char rold[17], rnew[17]; u32 rinfo = g_r->ui[29]; for (int i = 0; i < 16; i++) { rold[i] = (char)(g_r->ui[30 + i / 4] >> (i % 4 * 8)); rnew[i] = (char)(g_r->ui[34 + i / 4] >> (i % 4 * 8)); } rold[16] = rnew[16] = 0;
     if (rn) { sg = 77 + rinfo * 31; for (int i = 0; i < 16; i++) sg = sg * 131 + (u8)rold[i] * 7 + (u8)rnew[i]; sg = (sg | 1) + ((GetTickCount() / 400) & 1) * 2; }
     if (!tex) { glGenTextures(1, &tex); sig = 0; }
@@ -2583,9 +2607,9 @@ static void class_draw(s32 cw, s32 ch) {
         static const char *const hn[4] = {"TEX", "BRUTUS", "HAWK", "FLINT"};
         static const char *const wn[27] = {"MNR-7 Bio", "Confed LZR-10", "Saryl-23", "Jax-iP", "Foley 356 Tact", "Kman Auto", "A10 Bioreactive", "Feral Cutter", "Ion Beamer", "iKhan-GPL", "Confed LZR-23", "Saryl-45", "Rail RVR", "Jax-iR", "L-Shot-50", "Bower 20", "MK-ASLT", "L-Shot-75", "A50 Bioreactive", "Confed LZR-50", "Sweeper V", "Saryl-99", "Rail CLVR", "Jax-iC", "RVG50 Minigun", "PU Cutter", "Therm Sweeper"};
         static u32 trz; static int rz; if (GetTickCount() - trz > 2000) { trz = GetTickCount(); rz = GetFileAttributesA("razorback.txt") != 0xFFFFFFFF; }   /* the Razorback replaces the MK-ASLT */
-        RoInk ink[24]; int ni = 0; for (s32 i = 0; i < W * H; i++) bits[i] = 0;
+        RoPad pd[8]; int np = 0; s32 ic = (s32)(14 * sy); RoInk ink[24]; int ni = 0; for (s32 i = 0; i < W * H; i++) bits[i] = 0;
         s32 pad = (s32)(12 * sx), rowh = (s32)(26 * sy), r0 = (s32)(32 * sy);
-        char t[48] = "EDIT CLASS  -  "; int q = 15; if (pk) { const char *h0 = "CHOOSE HERO  -  < "; q = 0; while (*h0) t[q++] = *h0++; } for (const char *c = hn[hero]; *c; c++) t[q++] = *c; if (pk) { t[q++] = ' '; t[q++] = '>'; } t[q] = 0;
+        char t[48] = "EDIT LOADOUT  -  "; int q = 17; if (pk) { const char *h0 = "CHOOSE HERO  -  < "; q = 0; while (*h0) t[q++] = *h0++; } for (const char *c = hn[hero]; *c; c++) t[q++] = *c; if (pk) { t[q++] = ' '; t[q++] = '>'; } t[q] = 0;
         if (rn) { q = 0; const char *h0 = "RENAME PROFILE"; while (*h0) t[q++] = *h0++; t[q] = 0; }
         ro_text(dc, fbig, ink, &ni, pad, (s32)(7 * sy), (s32)(16 * sy), t, 0.80f, 0.93f, 1.0f);
         if (rn) { char v[40]; int j = 0; const char *a = "<   "; if ((rinfo >> 8 & 255) > 1) while (*a) v[j++] = *a++; for (const char *c = rold; *c; c++) v[j++] = *c; a = "   >"; if ((rinfo >> 8 & 255) > 1) while (*a) v[j++] = *a++; v[j] = 0;
@@ -2601,7 +2625,11 @@ static void class_draw(s32 cw, s32 ch) {
             ro_text(dc, fsmall, ink, &ni, pad + (s32)(6 * sx), y + (s32)(7 * sy), (s32)(11 * sy), r ? "SECONDARY" : "PRIMARY", 0.62f, 0.82f, 1.0f);
             u32 k = r ? wb : wa; char wt[40]; int j = 0; const char *a = "<   "; while (*a) wt[j++] = *a++; for (const char *c = k == 16 && rz ? "Razorback" : k < 27 ? wn[k] : "?"; *c; c++) wt[j++] = *c; a = "   >"; while (*a) wt[j++] = *a++; wt[j] = 0;
             ro_text(dc, fmid, ink, &ni, pad + (s32)(110 * sx), y + (s32)(5 * sy), (s32)(14 * sy), wt, r == (int)sel ? 1.0f : 0.85f, r == (int)sel ? 1.0f : 0.9f, 1.0f); }
-        ro_text(dc, fsmall, ink, &ni, pad, H - (s32)(18 * sy), (s32)(11 * sy), rn ? ((rinfo >> 16 & 255) == 1 ? "That name is already used - type another" : (rinfo >> 16 & 255) == 2 ? "Type a name first" : "Left/Right: profile    Enter: save    Esc: cancel") : pk ? "A/D: switch hero        Space: confirm        Esc: cancel" : onl ? "Online: not sent to other players yet - usual weapons" : "Up/Down: slot    Left/Right: weapon    C: done",
+        if (pkind && !rn) { s32 x = pad, y = H - (s32)(18 * sy), th = (s32)(11 * sy);
+            x = ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, pk ? 12 : 10, 0); x = ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, pk ? 13 : 11, pk ? "Switch hero" : "Slot");
+            if (!pk) { x = ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, 12, 0); x = ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, 13, "Weapon"); }
+            x = ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, 0, pk ? "Confirm" : "Done"); if (pk) ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, 1, "Cancel"); }
+        ro_text(dc, fsmall, ink, &ni, pad, H - (s32)((pkind && !rn ? 34 : 18) * sy), (s32)(11 * sy), rn ? ((rinfo >> 16 & 255) == 1 ? "That name is already used - type another" : (rinfo >> 16 & 255) == 2 ? "Type a name first" : "Left/Right: profile    Enter: save    Esc: cancel") : pk ? "A/D: switch hero        Space: confirm        Esc: cancel" : onl ? "Online: not sent to other players yet - usual weapons" : "Up/Down: slot    Left/Right: weapon    C: done",
             onl ? 1.0f : 0.62f, onl ? 0.76f : 0.82f, onl ? 0.22f : 1.0f);
         GdiFlush();
         for (s32 i = 0; i < W * H * 4; i++) px[i] = 0;
@@ -2613,6 +2641,7 @@ static void class_draw(s32 cw, s32 ch) {
             for (int j = 0; j < ni; j++) if (y >= ink[j].y0 && y < ink[j].y1 && x >= ink[j].x0) { r = ink[j].r; g = ink[j].g; b = ink[j].b; }
             u8 *q2 = px + (y * W + x) * 4; f32 da = q2[3] / 255.0f;
             q2[0] = (u8)((r * k + q2[0] / 255.0f * (1 - k)) * 255); q2[1] = (u8)((g * k + q2[1] / 255.0f * (1 - k)) * 255); q2[2] = (u8)((b * k + q2[2] / 255.0f * (1 - k)) * 255); q2[3] = (u8)((k + da * (1 - k)) * 255); }
+        ro_pad_blit(px, W, H, pd, np, ic);
         glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F);
         glTexImage2D(0x0DE1, 0, 0x8058, W, H, 0, 0x1908, 0x1401, px); }
     glViewport(0, 0, cw, ch); glUseProgram(prog); glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303); glUniform1i(u_t, 0);
@@ -2620,6 +2649,59 @@ static void class_draw(s32 cw, s32 ch) {
     glUniform4f(u_r, X0 / cw * 2.0f - 1.0f, (Y1 - H) / ch * 2.0f - 1.0f, (X0 + W) / cw * 2.0f - 1.0f, Y1 / ch * 2.0f - 1.0f);
     glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; }
 
+/* ---- Dec 15: the update box of the menus (update.h, input.c upd_poll): ui[237] = tick while a menu shows it, ui[232] 1 newest / 2 newer one there / 3 could not ask,
+   ui[234..235] its number; a click on the green button counts up ui[236]; ui[238] 1 = the game is closing for it, 2 = not an installed copy. */
+#include "version.h"
+#define UP_BX 474.0f
+#define UP_BY 18.0f
+#define UP_BW 148.0f
+#define UP_BH 46.0f
+static int g_upd_hover;
+static int upd_shown(void) { u32 t = g_r ? g_r->ui[237] : 0; return t && (s32)(GetTickCount() - t) < 400; }
+int gl_upd_mouse(u32 m, s32 cx, s32 cy) {   /* 1 = the arrow is on the button */
+    if (!upd_shown() || g_present_movie || g_scr[2] <= 0 || g_scr[3] <= 0) { g_upd_hover = 0; return 0; }
+    f32 x = (cx - g_scr[0]) * 640.0f / g_scr[2], y = (cy - (g_scr[5] - g_scr[1] - g_scr[3])) * 480.0f / g_scr[3];
+    int on = x >= UP_BX && x <= UP_BX + UP_BW && y >= UP_BY + 20 && y <= UP_BY + UP_BH; g_upd_hover = on; if (on && m == 0x0201 && g_r->ui[232] == 2) g_r->ui[236]++;
+    return on; }
+static void upd_draw(s32 cw, s32 ch) {
+    static GLuint prog, tex; static GLint u_r, u_t; static u32 sig; static s32 W, H; static u32 *bits; static void *dc, *bm, *fa, *fb;
+    if (!upd_shown() || g_scr[2] <= 0 || g_scr[3] <= 0) return;
+    if (!prog) {
+        GLuint vs = compile(0x8B31, "#version 130\nuniform vec4 r; out vec2 uv;\nvoid main() { vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); uv = vec2(q.x, 1.0 - q.y); gl_Position = vec4(mix(r.xy, r.zw, q), 0.0, 1.0); }\n");
+        GLuint fs = compile(0x8B30, "#version 130\nuniform sampler2D t; in vec2 uv; out vec4 o;\nvoid main() { o = texture(t, uv); }\n");
+        if (!vs || !fs) { prog = 0xFFFFFFFF; return; }
+        prog = glCreateProgram(); glAttachShader(prog, vs); glAttachShader(prog, fs); glBindFragDataLocation(prog, 0, "o"); glLinkProgram(prog); u_r = glGetUniformLocation(prog, "r"); u_t = glGetUniformLocation(prog, "t"); }
+    if (prog == 0xFFFFFFFF) return;
+    f32 sy = g_scr[3] / 480.0f, sx = g_scr[2] / 640.0f; s32 w = (s32)(UP_BW * sx + 0.5f), h = (s32)(UP_BH * sy + 0.5f); if (w < 40 || h < 20 || w > 2000 || h > 1000) return;
+    if (w != W || h != H) { if (dc) DeleteDC(dc); if (fa) DeleteObject(fa); if (fb) DeleteObject(fb); if (bm) DeleteObject(bm);
+        W = w; H = h; sig = 0; bits = 0; dc = CreateCompatibleDC(0); PF_BMIH bi = {sizeof bi, w, -h, 1, 32, 0, 0, 0, 0, 0, 0}; bm = CreateDIBSection(dc, &bi, 0, (void **)&bits, 0, 0); if (bm) SelectObject(dc, bm);
+        fa = CreateFontA(-(s32)(11.5f * sy), 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 4, 0, "Arial"); fb = CreateFontA(-(s32)(14 * sy), 0, 0, 0, 800, 0, 0, 0, 0, 0, 0, 4, 0, "Arial"); SetBkMode(dc, 1); SetTextColor(dc, 0xFFFFFF); }
+    if (!bits) return; u32 st = g_r->ui[232], bz = g_r->ui[238]; int hov = g_upd_hover && st == 2; if (!tex) { glGenTextures(1, &tex); sig = 0; }
+    u32 s = 1 + st * 7 + bz * 31 + (u32)hov * 101 + g_r->ui[234] * 13 + g_r->ui[235] * 17 + g_pctl * 1009 + g_pps * 2003; if (!s) s = 1;
+    glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex);
+    if (s != sig) { sig = s; char t[64]; int n = 0; const char *a = bz == 1 ? "Closing the game to update" : bz == 2 ? "Only in an installed copy" : st == 2 ? "Update available: v" : st == 1 ? "Up to date: v" : st == 3 ? "No update info: v" : "Checking: v"; while (*a) t[n++] = *a++;
+        if (!bz) { if (st == 2) for (int i = 0; i < 8; i++) { char c = (char)(g_r->ui[234 + i / 4] >> (i % 4 * 8)); if (c) t[n++] = c; } if (st != 2) for (a = BF_VER_STR; *a; a++) t[n++] = *a; }
+        const char *b = st == 2 && g_pctl ? (g_pps ? "UPDATE NOW (hold Share)" : "UPDATE NOW (hold View)") : "UPDATE NOW"; int L = 0; while (b[L]) L++;
+        for (s32 i = 0; i < W * H; i++) bits[i] = 0; s32 sz[2], by = (s32)(20 * sy);
+        SelectObject(dc, fa); GetTextExtentPoint32A(dc, t, n, sz); TextOutA(dc, (W - sz[0]) / 2, (by - sz[1]) / 2, t, n);
+        SelectObject(dc, st == 2 && g_pctl ? fa : fb); GetTextExtentPoint32A(dc, b, L, sz); TextOutA(dc, (W - sz[0]) / 2, by + (H - by - sz[1]) / 2, b, L); GdiFlush();
+        f32 R = 5 * sy; u32 fr = st == 2 ? (hov ? 48 : 30) : 84, fg = st == 2 ? (hov ? 190 : 158) : 88, fb_ = st == 2 ? (hov ? 84 : 62) : 94, ink = st == 2 ? 255 : 168;
+        for (s32 y = 0; y < H; y++) for (s32 x = 0; x < W; x++) { u32 c = bits[y * W + x] >> 8 & 255; u32 o;
+            if (y < by) { u32 bg = 130, al = bg + (255 - bg) * c / 255, v = 255 * c / 255, vr = st == 2 ? v * 150 / 255 : v * 200 / 255, vg = st == 2 ? v : v * 205 / 255, vb = st == 2 ? v * 165 / 255 : v * 212 / 255; o = al << 24 | vr << 16 | vg << 8 | vb; }   /* the line above: a dark strip */
+            else { f32 fx = x + 0.5f, fy = y - by + 0.5f, BH = (f32)(H - by), dx = fx < R ? R - fx : fx > W - R ? fx - (W - R) : 0, dy = fy < R ? R - fy : fy > BH - R ? fy - (BH - R) : 0, d = R - ms_sqrt(dx * dx + dy * dy) + 0.5f; u32 al = d <= 0 ? 0 : d >= 1 ? 255 : (u32)(d * 255);
+                f32 sh = 1.12f - 0.28f * fy / BH; u32 r = (u32)(fr * sh), g = (u32)(fg * sh), b2 = (u32)(fb_ * sh); r += (ink - r) * c / 255; g += (ink - g) * c / 255; b2 += (ink - b2) * c / 255; if (c == 0 && (r > 255 || g > 255)) { r &= 255; g = 255; } o = al << 24 | (r & 255) << 16 | (g > 255 ? 255 : g) << 8 | (b2 & 255); }
+            bits[y * W + x] = o; }
+        glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F);
+        glTexImage2D(0x0DE1, 0, 0x8058, W, H, 0, 0x80E1, 0x1401, bits); }
+    f32 X0 = (f32)(s32)(g_scr[0] + UP_BX * sx), Y1 = (f32)(s32)(g_scr[1] + g_scr[3] - UP_BY * sy);
+    glViewport(0, 0, cw, ch); glUseProgram(prog); glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303); glUniform1i(u_t, 0);
+    glUniform4f(u_r, X0 / cw * 2.0f - 1.0f, (Y1 - H) / ch * 2.0f - 1.0f, (X0 + W) / cw * 2.0f - 1.0f, Y1 / ch * 2.0f - 1.0f);
+    glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; }
+static void win_shot(s32 cw, s32 ch) {   /* test: winshot.txt = F12 also writes the whole window, our own screens included, to win.bmp */
+    extern volatile int g_win_shot; if (!g_win_shot) return; g_win_shot = 0; if (GetFileAttributesA("winshot.txt") == 0xFFFFFFFF) return;
+    u32 st = ((u32)cw * 3 + 3) & ~3u, sz = st * (u32)ch; u8 *b = VirtualAlloc(0, sz, 0x3000, 4); if (!b) return; glBindFramebuffer(0x8CA8, 0); glBindBuffer(0x88EB, 0); glReadPixels(0, 0, cw, ch, 0x80E0 /* BGR */, 0x1401, b);
+    u8 hd[54]; zero(hd, 54); hd[0] = 'B'; hd[1] = 'M'; *(u32 *)(hd + 2) = 54 + sz; *(u32 *)(hd + 10) = 54; *(u32 *)(hd + 14) = 40; *(s32 *)(hd + 18) = cw; *(s32 *)(hd + 22) = ch; *(u16 *)(hd + 26) = 1; *(u16 *)(hd + 28) = 24; *(u32 *)(hd + 34) = sz;
+    HANDLE f = CreateFileA("win.bmp", 0x40000000, 0, 0, 2, 0x80, 0); if (f != (HANDLE)-1) { DWORD w; WriteFile(f, hd, 54, &w, 0); WriteFile(f, b, sz, &w, 0); CloseHandle(f); } VirtualFree(b, 0, 0x8000); }
 static void present_tex(GLuint tex, u32 w, u32 h) {
     static u32 tl, stretch, noaa; u32 now = GetTickCount(); if (now - tl > 1000) { tl = now; stretch = GetFileAttributesA("pillarbox.txt") != 0xFFFFFFFF; noaa = GetFileAttributesA("noaa.txt") != 0xFFFFFFFF; }
     if (!g_pprog) {
@@ -2696,7 +2778,9 @@ static void present_tex(GLuint tex, u32 w, u32 h) {
     if (!g_present_movie) rn_hint_draw(cw, ch);   /* Dec 8: R  Rename on the PROFILES screen */
     if (!g_present_movie) class_draw(cw, ch);   /* Dec 8: the edit class panel */
     if (!g_present_movie) tags_draw(cw, ch);   /* Dec 14: name tags over the other players */
+    if (!g_present_movie) upd_draw(cw, ch);   /* Dec 15: UPDATE NOW on the menus */
     if (!g_present_movie) hint_draw(cw, ch);   /* Dec 6: the zoom hint */
+    win_shot(cw, ch);
     if (!g_present_movie && g_r->pad[58] && (s32)(now - g_r->pad[58]) >= 0 && (s32)(now - g_r->pad[58]) < 300) {   /* Dec 6: Flint's special (single player) hides the reticle behind the lock box;
             our own ring at the reticle (320, 192), its radius the shots' spread (pad[54]: 0.8 aiming .. 1.25 hip) */
         static GLuint cp_; static GLint c_r, c_a;
@@ -3321,20 +3405,7 @@ static DWORD WINAPI freeze_probe(void *p) {
         else if (!sampled && nsamp < 4 && (t - t0) * 1000 > qf * 400) { sampled = 1; nsamp++; thread_dump(g_r->pad[24], fl, &n); } }
 }
 /* the PC controller (Milestone 86): polled here, in a normal Windows program, and handed to the loader in the ring */
-static DWORD WINAPI pad_thread(void *p) {
-    if (GetFileAttributesA("noxinput.txt") != 0xFFFFFFFF) return 0;
-    void *x = LoadLibraryA("xinput1_4.dll"); if (!x) x = LoadLibraryA("xinput9_1_0.dll"); if (!x) return 0;
-    u32 (WINAPI *get)(u32, void *) = (u32 (WINAPI *)(u32, void *))GetProcAddress(x, "XInputGetState");
-    u32 (WINAPI *set)(u32, void *) = (u32 (WINAPI *)(u32, void *))GetProcAddress(x, "XInputSetState");
-    if (!get) return 0;
-    u32 lastvib = 0;
-    for (;;) { while (!g_r) Sleep(10);
-        u32 s[4] = {0, 0, 0, 0}; int ok = get(0, s) == 0;   /* XINPUT_STATE: packet, then the 12-byte gamepad */
-        if (ok) { g_r->pad[31] = s[1]; g_r->pad[32] = s[2]; g_r->pad[33] = s[3]; }
-        g_r->pad[30] = ok;
-        if (ok && set && g_r->pad[34] != lastvib) { lastvib = g_r->pad[34]; u16 v[2] = {(u16)lastvib, (u16)(lastvib >> 16)}; set(0, v); }
-        Sleep(ok ? 4 : 2000); }
-}
+/* pad_thread: pad.h */
 static void vsync_start(void) { CreateThread(0, 0, pad_thread, 0, 0, 0); if (GetFileAttributesA("canary.txt") != 0xFFFFFFFF) CreateThread(0, 0, freeze_probe, 0, 0, 0); if (GetFileAttributesA("vsync.txt") != 0xFFFFFFFF) CreateThread(0, 0, vsync_thread, 0, 0, 0); }   /* opt-in: you saw constant stutter with it */
 static DWORD WINAPI audio_thread(void *p) {
     AUDIO *a = 0;

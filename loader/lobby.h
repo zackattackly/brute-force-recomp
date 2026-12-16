@@ -19,10 +19,11 @@
 #define LB_JOIN 0x0130D4E8u
 static const u32 g_lb_char[4] = {0xFC310D72u, 0xF1DA9590u, 0x1639D89Cu, 0x023E2095u};   /* tex, brutus, hawk, flint */
 static u32 lb_sum(u32 v) { return ((v ^ v >> 4 ^ v >> 8 ^ v >> 12 ^ v >> 16) & 15) ^ 5; }
+int wpn_pack(void);   /* patch.c: this PC's chapters have all 27 weapons (0x2C in place of 0x2B) */
 static u32 lb_make(int hero, int w0, int w1, int picked, int ready) {
-    u32 v = (u32)(w0 < 0 ? 31 : w0) | (u32)(w1 < 0 ? 31 : w1) << 5 | (u32)(hero & 3) << 10 | (u32)(picked != 0) << 12 | (u32)(ready != 0) << 13 | 0x2Bu << 14; return v | lb_sum(v) << 20; }
+    u32 v = (u32)(w0 < 0 ? 31 : w0) | (u32)(w1 < 0 ? 31 : w1) << 5 | (u32)(hero & 3) << 10 | (u32)(picked != 0) << 12 | (u32)(ready != 0) << 13 | (wpn_pack() ? 0x2Cu : 0x2Bu) << 14; return v | lb_sum(v) << 20; }
 static int lb_get(u8 *r, u32 *out_v) {   /* 1 = this player's loader sent its lobby choice */
-    u32 v = *(u32 *)(r + 0xA4) >> 8; *out_v = v; return (v >> 14 & 63) == 0x2B && (v >> 20) == lb_sum(v & 0xFFFFF); }
+    u32 v = *(u32 *)(r + 0xA4) >> 8; *out_v = v; return ((v >> 14 & 63) == 0x2B || (v >> 14 & 63) == 0x2C) && (v >> 20) == lb_sum(v & 0xFFFFF); }
 #define LB_HERO(v) ((int)((v) >> 10 & 3))
 #define LB_PICKED(v) ((v) >> 12 & 1)
 #define LB_READY(v) (((v) >> 12 & 3) == 3)
@@ -111,6 +112,21 @@ static void lb_join_stage(u32 me, int hero, u16 *pb, u8 *an, XSTATE *s) {   /* J
     else a = press;
     *pb = st ? 0x10 : 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; if (a) an[0] = 255;
     ui[100] = now | 1; ui[101] = 1; }
+/* Dec 15 (user: "make it so only the available option show in edit class"): the weapons that every chapter of a mission has (bit = g_wpn_name index; from the object types
+   DEFINED in objecttypes-<chapter>.xmb). Mission: the session's own record (0x1ED100: 0x224 bytes, the same on the host and a joined PC), +0x184 = the level's file name. */
+static const struct { char n[4]; u32 m; } g_lo_lv[] = {{"e01", 0x111C4B2}, {"e05", 0x101C692}, {"e06", 0x139C4A4}, {"e10", 0x139C4A4}, {"e13", 0x02E2C05}, {"e16", 0x1138964}, {"e23", 0x11B8FAF}, {"e34", 0x4BE3E0C}, {"e40", 0x7B2BA68}, {"m01", 0x1018480}, {"m02", 0x109C6CA}, {"m03", 0x009C49A}, {"m04", 0x10BEDED}, {"m05", 0x11B81E4}, {"m07", 0x10FE60D}, {"m08", 0x12FEC65}, {"m09", 0x03E3B49}, {"m14", 0x372328C}, {"tut", 0x0014400}};
+static u32 lb_avail(void) {   /* asked twice a second; all bits = not known, or the weapon packs are in */
+    static u32 t, mask = 0x7FFFFFF; static char was[4]; u32 now = GetTickCount(); if (t && now - t < 500) return mask; t = now | 1; u32 m = 0x7FFFFFF;
+    u8 *net = *(u8 **)0x46995C; static u32 rec[0xA0]; char nm[4] = {0};
+    if (!wpn_pack() && net && readable(net, 0x24) && *(u32 *)(net + 0x1C) && *(u32 *)(net + 0x18)) {
+        u32 a = (u32)net, c, d; __asm__ volatile("pushl %%edx\n\tcall *%%ecx" : "+a"(a), "=c"(c), "=d"(d) : "1"(0x1ED100u), "2"(rec) : "memory", "cc");
+        if (a & 255) { const char *s = (const char *)rec + 0x184; for (int i = 0; i < 3 && s[i]; i++) nm[i] = s[i] >= 'A' && s[i] <= 'Z' ? (char)(s[i] + 32) : s[i];
+            for (u32 i = 0; i < sizeof g_lo_lv / sizeof g_lo_lv[0]; i++) if (nm[0] == g_lo_lv[i].n[0] && nm[1] == g_lo_lv[i].n[1] && nm[2] == g_lo_lv[i].n[2]) m = g_lo_lv[i].m; } }
+    if (m != mask || nm[0] != was[0] || nm[1] != was[1] || nm[2] != was[2]) { for (int i = 0; i < 4; i++) was[i] = nm[i]; out("  [loadout] mission "); out(nm[0] ? nm : "not known"); out(": weapons "); hex(m); out("\r\n"); }
+    return mask = m; }
+static int lo_cur(int h, int sl) {   /* the choice where the mission has it, else -1 = the usual one (loadout.txt keeps the choice for other missions) */
+    int k = g_lo[h][sl]; return k >= 0 && (lb_avail() >> k & 1) ? k : -1; }
+static int lo_shown(int h, int sl) { int k = lo_cur(h, sl); return k >= 0 ? k : g_lo_def[h][sl]; }
 static void class_screen(u16 *pb, u8 *an, XSTATE *s) {
     static int open, sel, need_release, eh, pick, hero, picked, ready; static u8 prev[256]; static int pdir;   /* eh = the hero shown in CHOOSE HERO (H) / edited in EDIT CLASS (C); hero: the one taken */
     static u32 tried, t_all, me_last, want; static int aprev;   /* tried: a ready press held back */
@@ -127,6 +143,11 @@ static void class_screen(u16 *pb, u8 *an, XSTATE *s) {
     if (!pick && !open && picked) eh = hero;
     lo_load();
     u8 down[256]; for (int k = 1; k < 256; k++) down[k] = (u8)key(k);
+    {   /* Dec 15: the controller here: Y (Triangle) = CHOOSE HERO, X (Square) = EDIT CLASS, A = ready / take it, B = back */
+        int pa = g_padm >> PB_A & 1, pbk = g_padm >> PB_B & 1, st = g_padm >> PB_START & 1;
+        if (g_padm >> PB_Y & 1) down['H'] = 1; if (g_padm >> PB_X & 1) down['C'] = 1; if (pbk) down[0x1B] = 1; if (pa && (pick || open || prev[0x20])) down[0x20] = 1;
+        if (open && (pa || st)) down[0x0D] = 1;
+        if (pick && (s->lx < -16000 || (g_padm >> PB_LEFT & 1))) down['A'] = 1; if (pick && (s->lx > 16000 || (g_padm >> PB_RIGHT & 1))) down['D'] = 1; }
     #define LO_PRESSED(k) (down[k] && !prev[k])
     int auto_a = 0, taken = picked ? hero_taken(hero, me) : 0;
     if (ready && taken && taken < (int)me) { ready = 0; tried = now | 1; out("  [lobby] hero taken by a player before this one: not ready\r\n"); }   /* both took it at the same time: the first player keeps it */
@@ -143,7 +164,7 @@ static void class_screen(u16 *pb, u8 *an, XSTATE *s) {
         else if (cancel) { pick = 0; hold = 1; eh = hero; out("  [loadout] choose hero: cancelled\r\n"); }
         *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; }
     else if (!open) {
-        int go = down[0x0D] || an[0] > 64 || (*pb & 0x10), edge = go && !aprev; an[0] = 0; *pb &= ~0x10;   /* Enter / A / START = ready on and off; none of them reaches the game */
+        int go = down[0x0D] || an[0] > 64 || (*pb & 0x10), edge = go && !aprev; an[0] = 0; *pb &= ~0x10; if (g_ctl) an[2] = an[3] = 0;   /* Enter / A / START = ready on and off; none of them reaches the game (nor the controller's X and Y) */
         if (edge && !hold) { if (ready) { ready = 0; out("  [lobby] not ready\r\n"); }
             else if (!picked || hero_taken(hero, me)) { tried = now | 1; out("  [loadout] ready held back: no free hero picked\r\n"); }
             else { ready = 1; out("  [lobby] ready\r\n"); } }
@@ -161,7 +182,7 @@ static void class_screen(u16 *pb, u8 *an, XSTATE *s) {
         if (dir && dir != pdir) {
             if (dir == 1 || dir == 2) sel ^= 1;
             else { int sl = eh == 2 ? sel ^ 1 : sel;   /* Hawk: the panel's PRIMARY row is her rifle, the game's second slot */
-                u32 m = g_lo_allow[eh][sl]; int k = g_lo[eh][sl] >= 0 ? g_lo[eh][sl] : g_lo_def[eh][sl];
+                u32 m = g_lo_allow[eh][sl] & (lb_avail() | 1u << g_lo_def[eh][sl]); int k = lo_shown(eh, sl);
                 for (int t = 0; t < 27; t++) { k = dir == 4 ? (k + 1) % 27 : (k + 26) % 27; if (m >> k & 1) break; }
                 g_lo[eh][sl] = k == g_lo_def[eh][sl] ? -1 : k; } }
         pdir = dir;
@@ -170,9 +191,9 @@ static void class_screen(u16 *pb, u8 *an, XSTATE *s) {
     #undef LO_PRESSED
     for (int k = 0; k < 256; k++) prev[k] = down[k];
     if (auto_a) an[0] = 255;
-    want = lb_make(hero, g_lo[hero][0], g_lo[hero][1], picked, ready); lb_keep(me, want);
+    want = lb_make(hero, lo_cur(hero, 0), lo_cur(hero, 1), picked, ready); lb_keep(me, want);
     ui[26] = (u32)hero;   /* ui[26] = this PC's own hero */
-    ui[21] = (u32)eh; ui[22] = (u32)sel; { int s0 = eh == 2 ? 1 : 0; ui[23] = (u32)(g_lo[eh][s0] >= 0 ? g_lo[eh][s0] : g_lo_def[eh][s0]); ui[24] = (u32)(g_lo[eh][s0 ^ 1] >= 0 ? g_lo[eh][s0 ^ 1] : g_lo_def[eh][s0 ^ 1]); }   /* shown order: primary, secondary */
+    ui[21] = (u32)eh; ui[22] = (u32)sel; { int s0 = eh == 2 ? 1 : 0; ui[23] = (u32)lo_shown(eh, s0); ui[24] = (u32)lo_shown(eh, s0 ^ 1); }   /* shown order: primary, secondary */
     ui[25] = 0; ui[20] = open ? (now | 1) : 0; ui[27] = pick ? (now | 1) : 0;
     ui[101] = t_all ? 1 : 0;   /* everyone is ready */
     {   /* Dec 9: ui[19] = the lobby prompt: 0 none, 1 pick a hero first, 2 your hero was taken, 4 = ready (Enter takes it back); | 0x100 while a ready press was just held back */
@@ -187,9 +208,9 @@ void __cdecl lb_give(u8 *c) {
     if (!on) { lo_load(); w[0] = g_lo[h][0]; w[1] = g_lo[h][1]; }
     else { int any = 0; for (u32 n = 1; n <= 8; n++) { u8 *r = lobby_rec(n); u32 v = 0; int live = r && (r[0] & 1);
             if (live && !lb_get(r, &v)) { if (!g_lb_snap[n - 1]) { g_lb_old = 1; continue; } v = g_lb_snap[n - 1]; } else if (!live) v = g_lb_snap[n - 1];
-            if (!v) continue; g_lb_snap[n - 1] = v;
+            if (!v) continue; g_lb_snap[n - 1] = v; if ((v >> 14 & 63) != (wpn_pack() ? 0x2Cu : 0x2Bu)) g_lb_old = 1;   /* not the same weapons in the levels of all PCs */
             if (!any && LB_READY(v) && LB_HERO(v) == h) { any = 1; w[0] = (int)(v & 31); w[1] = (int)(v >> 5 & 31); } }
-        if (g_lb_old) { out("  [loadout] a player has an older version: the usual weapons\r\n"); return; } }
+        if (g_lb_old) { out("  [loadout] a player has an older version or not the same weapons: the usual ones\r\n"); return; } }
     static const char *const hn[4] = {"Tex", "Brutus", "Hawk", "Flint"};
     for (int sl = 0; sl < 2; sl++) { int k = w[sl]; if (k < 0 || k > 26 || !(g_lo_allow[h][sl] >> k & 1)) continue;
         u32 t = lo_type(g_wpn_hash[k]); out("  [loadout] "); out(hn[h]); out(sl ? " weapon 2: " : " weapon 1: "); out(g_wpn_name[k]);

@@ -17,6 +17,7 @@
 /dist/*
 !/dist/Install.bat
 !/dist/install.ps1
+!/dist/update.ps1
 !/dist/make_dist.ps1
 !/dist/server.txt
 !/dist/matchlist/

@@ -201,8 +201,15 @@ static void num_out(char **q, u32 v) { char d[12]; int z = 0; do d[z++] = (char)
 IMP BOOL WINAPI CreateProcessA(const char *, char *, void *, void *, BOOL, DWORD, void *, const char *, void *, void *);
 IMP DWORD WINAPI GetCurrentProcessId(void);
 static u32 parse_ip(const char **p);
+#include "version.h"
+static void update_prestart(void) {   /* Dec 15: the update check (update.h); noupdate.txt = off; updatetest.txt = as if this were an old version */
+    IMP DWORD WINAPI GetFileAttributesA(const char *); if (GetFileAttributesA("noupdate.txt") != 0xFFFFFFFF) return;
+    static char cmd[96]; char *w = cmd; const char *s = "bflist.exe update "; while (*s) *w++ = *s++; num_out(&w, GetCurrentProcessId()); *w++ = ' ';
+    for (s = GetFileAttributesA("updatetest.txt") != 0xFFFFFFFF ? "0.1" : BF_VER_STR; *s; s++) *w++ = *s; *w = 0;
+    u32 si[17] = {68}, pi[4];
+    if (CreateProcessA("bflist.exe", cmd, 0, 0, 0, 0x08000000 /* CREATE_NO_WINDOW */, 0, 0, si, pi)) { CloseHandle((HANDLE)pi[0]); CloseHandle((HANDLE)pi[1]); out("  [update] version " BF_VER_STR ", checking for a newer one\r\n"); } }
 void net_prestart(void) {
-    net_config();
+    update_prestart(); net_config();
     if (g_on && g_relay) {   /* Milestone 100: bflist.exe relay <host> <path or -> <room> <port> <pid> */
         static char cmd[512]; char *w = cmd; const char *s = "bflist.exe relay "; while (*s) *w++ = *s++;
         for (s = g_list_host; *s; s++) *w++ = *s; *w++ = ' '; if (g_list_path[0]) { for (s = g_list_path; *s; s++) *w++ = *s; } else *w++ = '-'; *w++ = ' ';

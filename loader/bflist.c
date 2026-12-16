@@ -156,6 +156,7 @@ static void relay_main(HANDLE parent, u32 room, u32 port) {
     logl("relay helper ended"); (void)w_wclose;
     ExitProcess(0); }
 
+#include "update.h"
 void WINAPI start(void) {
     const char *c = GetCommandLineA(); char a[6][128]; c = word(c, a[0], 128);   /* skip the program name */
     for (int i = 0; i < 6; i++) c = word(c, a[i], 128);
@@ -176,6 +177,15 @@ void WINAPI start(void) {
         static const u16 agent[] = {'B','r','u','t','e','F','o','r','c','e','R','e','c','o','m','p',0};
         g_ses = w_open(agent, 4 /* AUTOMATIC_PROXY: the system's own proxy settings, like a browser (Windows 8.1+) */, 0, 0, 0); if (!g_ses) g_ses = w_open(agent, 0, 0, 0, 0); if (!g_ses) ExitProcess(4); if (w_timeouts) w_timeouts(g_ses, 8000, 8000, 8000, 10000);   /* (each request sets its own; a connected WebSocket waits without a limit) */
         relay_main(parent, room, port); }
+    if (a[0][0] == 'u' && a[0][1] == 'p' && a[0][2] == 'd' && a[0][3] == 'a' && a[0][4] == 't' && a[0][5] == 'e' && !a[0][6]) {   /* update <pid> <version>: update.h */
+        void *wh = LoadLibraryA("winhttp.dll"); if (!wh) ExitProcess(2);
+        #define GP(m, v, n) *(void **)&v = GetProcAddress(m, n)
+        GP(wh, w_open, "WinHttpOpen"); GP(wh, w_connect, "WinHttpConnect"); GP(wh, w_request, "WinHttpOpenRequest"); GP(wh, w_send, "WinHttpSendRequest");
+        GP(wh, w_receive, "WinHttpReceiveResponse"); GP(wh, w_read, "WinHttpReadData"); GP(wh, w_close, "WinHttpCloseHandle"); GP(wh, w_timeouts, "WinHttpSetTimeouts");
+        #undef GP
+        static const u16 agent[] = {'B','r','u','t','e','F','o','r','c','e','R','e','c','o','m','p',0};
+        g_ses = w_open(agent, 4, 0, 0, 0); if (!g_ses) g_ses = w_open(agent, 0, 0, 0, 0); if (!g_ses) ExitProcess(4); if (w_timeouts) w_timeouts(g_ses, 8000, 8000, 8000, 10000);
+        const char *p = a[1]; update_main(num(&p), a[2]); }
     { u32 k = 0; for (; a[0][k] && k < 127; k++) g_host[k] = a[0][k]; g_host[k] = 0; k = 0; if (a[1][0] != '-') for (; a[1][k] && k < 127; k++) g_path[k] = a[1][k]; g_path[k] = 0; }
     const char *p; p = a[2]; u32 room = num(&p); p = a[3]; u32 port = num(&p); p = a[4]; u32 myip = ip4(&p); p = a[5]; u32 pid = num(&p);
     if (!g_host[0] || !port) ExitProcess(1);

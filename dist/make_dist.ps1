@@ -5,6 +5,7 @@ $here = $PSScriptRoot; $ld = Join-Path $here '..\loader'; $f = Join-Path $here '
 New-Item -ItemType Directory -Force $f | Out-Null
 if (Test-Path (Join-Path $here 'server.txt')) { Copy-Item (Join-Path $here 'server.txt') $f -Force }   # the online server's address (set once by whoever runs the server)
 foreach ($n in 'Start online server.bat','bfserver.exe','online_port.ps1') { $old = Join-Path $f $n; if (Test-Path $old) { Remove-Item $old -Force } }   # Milestone 100: the relay replaces them
+Copy-Item (Join-Path $here 'update.ps1') $f -Force   # Dec 15: UPDATE NOW
 foreach ($n in 'bflaunch.exe','bfcore.dll','bfview.exe','bflist.exe','bruteforce.ico','hitmarker.wav','hitmarker_img.raw') { Copy-Item (Join-Path $ld $n) $f -Force }
 # Dec 1: a bfcore_new.dll (built while the game ran; the loader swaps it in at its next start) is the newest core: it goes in as bfcore.dll
 $nc = Join-Path $ld 'bfcore_new.dll'; if ((Test-Path $nc) -and (Get-Item $nc).LastWriteTime -gt (Get-Item (Join-Path $ld 'bfcore.dll')).LastWriteTime) { Copy-Item $nc (Join-Path $f 'bfcore.dll') -Force }

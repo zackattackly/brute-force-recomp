@@ -83,3 +83,5 @@ MoveFileExA@12
 GetCurrentProcess@0
 GetProcessTimes@20
 GetSystemTimes@12
+GetOverlappedResult@16
+CancelIo@4

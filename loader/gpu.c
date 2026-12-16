@@ -191,7 +191,18 @@ void *gpu_window(void) { return g_view; }
 /* the keyboard as the viewer sees it (only while its window is in front) */
 int view_key(int vk) { return g_view && g_view->focused && g_view->keys[vk & 255]; }
 /* the mouse (Milestone 87): captured by bfview.exe; total movement in pixels; returns 1 while captured */
-int view_mouse(s32 *dx, s32 *dy) { if (!g_view) return 0; *dx = g_view->mdx; *dy = g_view->mdy; return g_view->focused && g_view->mcap; }
+/* Dec 15 (user: "when using controller it goes back to og cam and we no longer have a way to aim"): while the controller plays, its right stick IS the mouse: g_vs_x / g_vs_y
+   (counts per second, set by input.c pad_look) are added up over the time, so camera, aim stance, scope and the online records work as with the mouse. One running total for
+   both: changing over never makes a jump. */
+float g_vs_x, g_vs_y;
+int view_mouse(s32 *dx, s32 *dy) {
+    if (!g_view) return 0; extern u32 g_ctl; IMP BOOL WINAPI QueryPerformanceCounter(s64 *); IMP BOOL WINAPI QueryPerformanceFrequency(s64 *);
+    static s32 lx, ly, tx, ty, init; static s64 lt, qf; static float fx, fy; s64 now; if (!qf) QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&now);
+    s32 mx = g_view->mdx, my = g_view->mdy; if (!init) { init = 1; lx = mx; ly = my; lt = now; }
+    if (!g_ctl) { tx += mx - lx; ty += my - ly; fx = fy = 0; }
+    else { float dt = (float)(s32)(now - lt > qf ? qf : now - lt) / (float)(s32)qf; if (dt > 0.1f) dt = 0.1f; fx += g_vs_x * dt; fy += g_vs_y * dt; s32 a = (s32)fx, b = (s32)fy; fx -= (float)a; fy -= (float)b; tx += a; ty += b; }
+    lx = mx; ly = my; lt = now; *dx = tx; *dy = ty; return g_ctl ? 1 : g_view->focused && g_view->mcap; }
+int view_mouse_raw(s32 *dx, s32 *dy) { if (!g_view) { *dx = *dy = 0; return 0; } *dx = g_view->mdx; *dy = g_view->mdy; return g_view->focused && g_view->mcap; }
 static void present(void) {
     u32 fb = REG(0x600800) ? REG(0x600800) : g_av_fb;   /* CRTC start address (physical) */
     u32 pitch = (kel[0x20C / 4] & 0xFFFF) ? (kel[0x20C / 4] & 0xFFFF) : g_av_pitch ? g_av_pitch : 1280, f = g_av_format;   /* the colour surface's pitch: AvSetDisplayMode's is half of it */

@@ -32,7 +32,7 @@ static u32 g_fill_st; static u16 tr_hash(u32 step); static void tr_peer(u32 n, u
 static float g_mp_yaw, g_mp_y[256], g_mp_p[256]; static u32 g_mp_seq, g_mp_cur, g_mp_on;
 static float g_nrt[3]; static u32 g_nrt_t;   /* Dec 6: the world point under the shoulder reticle (pic_begin), for the zoom-in lift */
 static float g_cv_y, g_cv_p, g_cv_gy, g_cv_gp; /* the aim's correction, sent so far and wanted (pic_begin) */
-static float net_k(void) { float k = (float)g_sens[scoped() ? 2 : g_aiming ? 1 : 0] * 0.00006f; extern u32 g_sprint_pct; if (g_sprinting && g_sprint_pct) k *= (float)g_sprint_pct * 0.01f; return k; }
+static float net_k(void) { extern u32 g_ctl; float k = g_ctl ? 0.0004f /* VS_RAD */ : (float)g_sens[scoped() ? 2 : g_aiming ? 1 : 0] * 0.00006f; extern u32 g_sprint_pct; if (g_sprinting && g_sprint_pct && !g_ctl) k *= (float)g_sprint_pct * 0.01f; return k; }
 /* ---- difficulty (the cause of the sixth match's difference) ---- Easy -4, Normal 0, Hard 4, read from this PC's own campaign with 0x7C720. Characters take
    1 + or - 0.1 x that damage (0x125600), triggers and the AI's aim use it too. The host was on Easy, the other PC on Normal: 1.4 times the damage to an enemy.
    The session is meant to bring it (0x1EEF81), but it arrived different. Now the host's records carry it (flags, bits 5-7) and the game gets that on every PC. */
@@ -67,10 +67,11 @@ void net_fill(u32 pad, u8 *rec) {   /* this PC's record for step + 3, just befor
     *(u16 *)(rec + 0x10) = g_fill_st > 16 ? tr_hash(g_fill_st - 16) : 0;
     if (pad) return;
     int view_mouse(s32 *, s32 *), view_key(int); s32 mx, my; u32 on = view_mouse(&mx, &my) != 0, f = 0; mx += g_fake_dx; my += g_fake_dy;
-    if (!on) g_net_init = 0; if (on && !g_net_init) { g_net_init = 1; g_net_lx = mx; g_net_ly = my; g_net_pend = 0; }
+    static u32 noff; if (!on) { g_net_init = 0; noff = 1; } if (on && !g_net_init) { g_net_init = 1; g_net_lx = mx; g_net_ly = my; g_net_pend = 0; }
     u8 *c = (u8 *)g_player_char; if (!c || !readable(c, 0x800)) c = 0; if (c != g_net_pc) { g_net_pc = c; g_net_pend = 0; g_cv_y = g_cv_p = g_cv_gy = g_cv_gp = 0; if (c) g_view_pitch = g_net_sp = *(float *)(c + 0x5F4); }
+    if (on && noff) { noff = 0; if (c) g_view_pitch = g_net_sp = *(float *)(c + 0x5F4); g_cv_y = g_cv_p = g_cv_gy = g_cv_gp = 0; }   /* Dec 15: the mouse takes over from the controller: from where he looks now */
     extern float g_pose_t; g_pose_t = 0;
-    if (on) { s32 dx = mx - g_net_lx, dy = my - g_net_ly; g_net_lx = mx; g_net_ly = my; f |= 1; g_aiming = view_key(0x02);
+    if (on) { s32 dx = mx - g_net_lx, dy = my - g_net_ly; g_net_lx = mx; g_net_ly = my; f |= 1; g_aiming = aim_held();
         float k = net_k();
         if (c && lock_mode()) { f |= 8; g_cv_gy = g_cv_gp = 0; }   /* the special's lock turns her too: the pitch is sent as a change, not as a value */
         { g_net_pend += (float)(dx * g_yaw_sign) * k; if (g_net_pend > 3.0f) g_net_pend = 3.0f; if (g_net_pend < -3.0f) g_net_pend = -3.0f;
@@ -95,7 +96,7 @@ void net_fill(u32 pad, u8 *rec) {   /* this PC's record for step + 3, just befor
     *(u16 *)(rec + 0xE) = (u16)f; *(u16 *)(rec + 0x12) = NET_MARK; }
 void net_rec(u8 *dev, u8 *rec) {   /* every PC, every player: the record of the step that is about to run */
     u32 n = *(u32 *)(dev + 0xC0); if (n < 1 || n > 8) return; NetP *p = &g_np[n]; int ok = *(u16 *)(rec + 0x12) == NET_MARK;
-    p->step = g_step(); p->flags = ok ? *(u16 *)(rec + 0xE) : 0; p->yaw = ok ? *(s16 *)(rec + 0xA) : 0; p->pitch = ok ? *(s16 *)(rec + 0xC) : 0; if (p->mv > p->step) p->mv = 0x80000000u; if (p->yaw > 80 || p->yaw < -80) p->mv = p->step; if (ok && p->c && p->c == (u8 *)g_player_char) { g_mp_cur = p->flags >> 8 & 255; if (rec[9] > 30) g_fire_t = GetTickCount() | 1; }
+    p->step = g_step(); p->flags = ok ? *(u16 *)(rec + 0xE) : 0; p->yaw = ok ? *(s16 *)(rec + 0xA) : 0; p->pitch = ok ? *(s16 *)(rec + 0xC) : 0; if (p->mv > p->step) p->mv = 0x80000000u; if ((p->flags & 1) && (p->yaw > 80 || p->yaw < -80)) p->mv = p->step; if (ok && p->c && p->c == (u8 *)g_player_char) { g_mp_cur = p->flags >> 8 & 255; if (rec[9] > 30) g_fire_t = GetTickCount() | 1; }
     if (ok) diff_rec(p->flags);
     if (ok && (p->flags & 0x80) && p->c && p->c != (u8 *)g_player_char) net_peer_wait();
     if (ok && p->step > 16) tr_peer(n, p->step - 16, *(u16 *)(rec + 0x10));

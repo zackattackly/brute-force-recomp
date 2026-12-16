@@ -508,7 +508,7 @@ ealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
 - nettest.txt = solo missions with the online code, good for testing the picture alone. Delete it before a real match.
 
 ### Co-op lobby and profiles (Dec 7-8, v0.123)
-- Lobby: roster on the right, lab scene with 4 podiums and the heroes (bfgl.c lab_*). Keys: H choose hero (A/D, Space, Esc), C edit class (offline
+- Lobby: roster on the right, lab scene with 4 podiums and the heroes (bfgl.c lab_*). Keys: H choose hero (A/D, Space, Esc), C edit loadout (offline
   weapons only), Enter = ready. Change a lobby player's hero only with input.c set_hero (the game's accept steps).
 - The hero/gun models (loader\lobby\char*.bin, weapons.bin) come from the game's data: NEVER put them in the download. The installer builds them on
   each PC from the player's own game: tools\make_lobby.py (11 archives: common, e01, e05..e40, m09_b - this order gives byte-identical files), run with
@@ -590,3 +590,25 @@ ealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
   Next candidates: redundant attribute pointer calls in do_draw_idx, fewer per-draw uniform/state calls, multi-draw.
 - "Character jitters when jumping off high ramps": cam_build's pivot height smoothing (k = 12 dt) trailed a fall up to 0.6 m and then snapped, over and over. Now at most 8 cm
   behind (input.c, py_s). nocamheightsmooth.txt = no smoothing.
+
+### Controllers and UPDATE NOW (Dec 15, v0.134; the user plays with a PS4 controller)
+- `loader/pad.h` (viewer): XInput pads, DS4 / DualSense over raw HID, icons. `loader/padmap.h` (game side): layout (padbinds.txt; White -> RB, Black -> LB, rest original), AUTO / KEYBOARD / CONTROLLER
+  (inputmode.txt; AUTO = the one used last), crouch on / off, always sprint with the stick well forward. RING ui[220] kind, [222] controller plays, [224..227] layout. No PlayStation pad here: its HID part is untested.
+- Pause menu KEY BINDING/BUTTON LAYOUT = one page, two columns (user's choice), three texts in kb_screen (slots found by their first words: no other string may start the same way). Text after its end is 0 while
+  open: padding spaces are drawn as letters (27 fps). SENSITIVITY: mouse rows 0-2, controller rows 3-5 (pad_speed.txt, 50 = original; AIM = aim button held), applied in padmap.h pad_look.
+- Update: `bflist.exe update <pid> <version>` (update.h) asks GitHub for the newest release -> ui[232..238]; button in bfgl.c upd_draw, upd_poll in input.c; play.bat then runs `dist/update.ps1` (download, SHA-256, backup,
+  install.ps1 -Update, restart; log update_log.txt). Never in this dev folder (needs play.bat + update.ps1 beside the loader). Version: bump version.h too. Tests: updatetest.txt (pretend to be v0.1), winshot.txt (F12 -> win.bmp),
+  noupdate.txt = off. The release asset must stay named BruteForceRecomp.zip.
+- While the controller plays, its right stick IS the mouse (gpu.c view_mouse adds g_vs_x / g_vs_y over time; 0.0004 rad per count): our camera, aim and online records (user: the original camera and no aim were
+  wrong). So no aim assist, and the profile's inverted look is not followed. Default: LT = aim (hold), grenade on R3. Only Flint zooms (user): each press of aim (LT / right mouse button) with her scoped gun steps level 1, 2, out (padmap.h auto_zoom, log [autozoom]); then g_aiming stays 0 (aim_held): shoulder aim and zoom fought over the camera. No Zoom key any more. Lobby panels (bfgl.c ro_pad / ro_pad_blit): a row of drawn controller buttons under the keyboard row while a controller is connected (ui[220]); the zoom prompt is gone (user). The user's PS4 pad is read (Dec 15).
+
+### All 27 weapons in every chapter (Dec 15) - BROKEN, TURNED OFF, not in the installer
+- **The level is invisible with a pack on** (e16: only characters and HUD drawn; user: "the game is totally broken"). Off through loader/noweapons.txt; installer step 2c and add_weapons.py/xmbedit.py taken out of the download. Do not turn it on again without telling the user it is a retry.
+- Cause NOT found. Ruled out: lost, changed or duplicate items in objects/materials/textures/objecttypes; the level mesh (its commands, points, materials are byte-identical); memory; the header count _e27fc8e7 (= number of blocks with (_0fdf830e & 0xffff) >= 0x514 and a high word, 20 bytes each at 25e1f1; matches in all 38 chapters and in the packs); positions stored in other files. Draws per frame were normal (604 against 490), so the level is sent but not seen: look at run time (world drawer 1f4a90, render states, world-materials, textures), not at the file layout.
+- The level mesh (last in every chapter) is one block of ready GPU commands at the end of the index part; 1f4a90 finds it as first world block index - [level+0x88] (3336 on e16), size [level+0x8c].
+- Dec 15: the panel is called EDIT LOADOUT and lists only weapons that EVERY chapter of the chosen mission defines, plus the usual one (lobby.h g_lo_lv, lb_avail, lo_cur; masks from the original objecttypes files). Mission = session record (0x1ED100, +0x184 level name, host and joined PC alike). Unknown mission or packs on: everything. A saved choice the mission lacks is shown and sent as the usual gun, loadout.txt keeps it. Log: "[loadout] mission e16: weapons 0x...". Seen in real lobbies (log: m03, e16).
+- A chapter's files only hold the weapons its mission uses, so EDIT LOADOUT's choice was dropped (log "[loadout] ... is not in this level"; e16 has no L-Shot-50 = standard_rifle).
+- tools/add_weapons.py GAME loader/weapons: per campaign chapter one .bfw with the missing weapons and all they need (object types, archetypes, meshes, collision, materials, textures, sounds; found by name hash; donors m09_b, m07_c, m14_c). All chapters' name tables are the same. Sound ids stay sorted; vertex offsets in .ivd count from the file start, so they grow with the index part.
+- patch.c wpn_check: when the game opens p5\<chapter>\world-materials.xmb, all files are checked (size, CRC-32) and written, or none. noweapons.txt = off (a chapter already changed: delete its xbox_hdd\p5 folder).
+- Online: the lobby choice carries 0x2C (has the packs) or 0x2B; a mix = usual weapons for everybody. Made per PC by install.ps1 step 2c (weapons\made_v1.txt); game data, never distribute loader/weapons.
+- Dec 15: Flint's scope clicks (padmap.h auto_zoom): counted (3 wait, 0.6 s), 50 ms on + 50 ms off, a trigger half let go counts as released (g_pad_tap); the game's 0.85 / 0.9 s wait between steps is patched out (zoom_hooks, 0x1223D6 and 0x122470): step-affecting, so online both PCs need the same version.
