@@ -349,7 +349,9 @@ static void gl_flush_imm(void) {
     g_ngm = 0;
 }
 void render_gl_fence(u32 v) { if (g_gl) gl_cmd1(CMD_FENCE, v); }
-void render_gl_flip(u32 a) { if (g_gl) gl_cmd1(CMD_FLIP, a); }
+u32 g_gl_flsent;   /* Dec 16: pictures sent to the viewer; it counts the ones done in pad[4] */
+void render_gl_flip(u32 a) { if (g_gl) { gl_cmd1(CMD_FLIP, a); if (a & 0x03FFFFFF) g_gl_flsent++; } }
+int render_gl_behind(void) { return g_gl && g_ring ? (int)(g_gl_flsent - g_ring->pad[4]) : 0; }
 /* depth-pass pixel counts (Milestone 87): counted by the viewer with an occlusion query, in order with the draws */
 void render_gl_zpass(u32 op, u32 arg) { if (!g_gl) return; u32 *p = ring_alloc(3); if (!p) return; p[0] = CMD_ZPASS << 24 | 3; p[1] = op; p[2] = arg; ring_commit(p, 3); }
 /* called once the viewer has answered: the GPU path is used unless loader\software.txt exists */

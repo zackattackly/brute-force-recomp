@@ -1009,6 +1009,13 @@ static void frame_limit(void) {
     s64 T = qf * 1000 / 60000;   /* 16.67 ms */
     if (next && now < next) { while (now < next) { Sleep(0); QueryPerformanceCounter(&now); } }   /* Sleep(0) only: Sleep(1) slept a whole 15.6 ms tick here (game held at ~42) */
     next = (next && now - next < T) ? next + T : now + T; }
+/* Dec 16: in the heaviest views the viewer is a little slower than 60; the game then filled the whole 32 MB queue and everything was shown ~5 frames
+   (80 ms) late. Now the game waits (at most 25 ms a frame) while more than 2 finished pictures are waiting. The same speed, much less delay.
+   nolagcap.txt = off. Log: [lagcap] every 10 s when it waited. */
+static void lag_limit(void) {
+    IMP void WINAPI Sleep(DWORD); int render_gl_behind(void); static u32 nw, ms, tl; u32 t0 = GetTickCount(); if (!tl) tl = t0;
+    if (render_gl_behind() > 2 && fattr_cached("nolagcap.txt") == 0xFFFFFFFF) { while (render_gl_behind() > 2 && GetTickCount() - t0 < 25) Sleep(0); nw++; ms += GetTickCount() - t0; }
+    if (t0 - tl >= 10000) { if (nw) { out("  [lagcap] waits "); dec(nw); out(" ms "); dec(ms); out(" in 10 s\r\n"); } nw = ms = 0; tl = t0; } }
 void mouse_apply(u8 *c) {
     {   /* frame cap (Nov 21): after the speed fixes the game ran ~170 frames/s against a 60 Hz screen; each shown frame was the newest
            of ~3 unevenly spaced ones (choppy aiming) and the viewer fell behind. As on the Xbox: one game frame per screen refresh (the
@@ -1718,7 +1725,7 @@ void cam_after(u8 *cam) {
            nofpscap.txt / nocapbackup.txt = off. [cap] log line every 5 s: calls/s of each hook. */
         u32 now = GetTickCount(); g_cap_cam_n++;
         if (fattr_cached("nofpscap.txt") == 0xFFFFFFFF && fattr_cached("nocapbackup.txt") == 0xFFFFFFFF) {
-            if (!g_online || g_nettest_()) frame_limit(); g_cap_bk_n++; }   /* (online: the steps set the pace, a wait here only delays them) */
+            if (!g_online || g_nettest_()) frame_limit(); lag_limit(); g_cap_bk_n++; }   /* (online: the steps set the pace, a wait here only delays them) */
         { static u32 tl; if (!tl) tl = now; if (now - tl >= 5000) { u32 s = (now - tl) / 1000; out("  [cap] mouse_apply/s "); dec(g_cap_ma_n / s); out(" player camera/s "); dec(g_cap_cam_n / s); out(" backup waits/s "); dec(g_cap_bk_n / s); out("\r\n"); g_cap_ma_n = g_cap_cam_n = g_cap_bk_n = 0; tl = now; } } }
     if (!g_online && !flint_gamecam() && spec_gamecam() && g_player_char && *(u8 **)(cam + 0x148) == (u8 *)g_player_char) {   /* Dec 6: her special, the game's camera, slid in */
         if (!g_sl_game) { g_sl_game = 1; g_sl_t = GetTickCount() | 1; }

@@ -612,3 +612,12 @@ ealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
 - patch.c wpn_check: when the game opens p5\<chapter>\world-materials.xmb, all files are checked (size, CRC-32) and written, or none. noweapons.txt = off (a chapter already changed: delete its xbox_hdd\p5 folder).
 - Online: the lobby choice carries 0x2C (has the packs) or 0x2B; a mix = usual weapons for everybody. Made per PC by install.ps1 step 2c (weapons\made_v1.txt); game data, never distribute loader/weapons.
 - Dec 15: Flint's scope clicks (padmap.h auto_zoom): counted (3 wait, 0.6 s), 50 ms on + 50 ms off, a trigger half let go counts as released (g_pad_tap); the game's 0.85 / 0.9 s wait between steps is patched out (zoom_hooks, 0x1223D6 and 0x122470): step-affecting, so online both PCs need the same version.
+
+### Busy scenes at 60 fps (Dec 16, v0.135; user: "Smooth now")
+- E23 (2,400-3,300 draws/frame) ran 23-28 fps, bfview 99% busy. Found by sampling the viewer thread from outside (suspend, read its position and first return address in our code, symbols from a /debug link). Removed:
+  the panel's own timers (~9%: PM/PT slots now only every 8th frame, GPU timers every 64th command), glBufferSubData per draw (~9%: sring_put writes persistently mapped memory, 3 x 8 MB with fences; noringmap.txt at start = old),
+  CMP normals cache of 512 entries thrashing and linear searches (now 4096 + hash chains, also vbuf_get), GetFileAttributesA("realquads.txt") at every terrain test (~3%). Result in the same scenes: ~56 fps.
+- Then the driver's own worker thread was the limit (the wait shows up in the probe's glReadPixels; GPU only 33%), and the game filled the 32 MB queue (~5 frames late). do_draw_idx now sets only attributes that differ from the last
+  indexed draw (g_va2, va2_forget / va2_leave: gl_pump forgets them before draws that use other arrays; oldattribs.txt live = all), and input.c lag_limit makes the game wait while more than 2 pictures are queued (solo only; nolagcap.txt).
+  First look: 60 fps at 2,400-2,800 draws, only 4 s measured. Online the lag limit is not used.
+- If it must go further: anything returning a value from OpenGL (glReadPixels, query results, fences) waits for the driver's worker thread.

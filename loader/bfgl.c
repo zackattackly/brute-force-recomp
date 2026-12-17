@@ -588,6 +588,7 @@ static const char *g_fs =
 "  if (u_atest.x >= 0) { int a8 = int(ga * 255.0 + 0.5), r = u_atest.y; int f = u_atest.x; bool ok = f == 7 || (f == 1 && a8 < r) || (f == 2 && a8 == r) || (f == 3 && a8 <= r) || (f == 4 && a8 > r) || (f == 5 && a8 != r) || (f == 6 && a8 >= r); if (!ok) discard; }\n"
 "  o_col = vec4(rgb, ga);\n"
 "}\n";
+static int g_v2b;   /* see va2_leave */
 static GLuint g_prog, g_vbo, g_vao; static GLuint g_ubo; static u32 g_vsh_built;   /* g_vsh_built: vertex programs linked (hitch log) */   /* g_ubo: the constants block (Nov 23), see g_vc */
 static GLint u_vp, u_tmode, u_tscale, u_nst, u_muxmsb, u_crg, u_crep, u_cmap, u_arg, u_aal, u_amap, u_cdst, u_adst, u_op, u_f0, u_f1, u_fog, u_fa, u_fb, u_frep, u_finv, u_atest, u_c, u_fogp, u_fogon, u_shadow, u_zscale, u_sbias, u_hud, u_pr, u_pon;
 /* one linked program: its uniform locations (copied into the globals above when it is used) */
@@ -673,10 +674,10 @@ static void dep_color(DEP *d) {
     glTexParameteri(0x0DE1, 0x2801, 0x2600); glTexParameteri(0x0DE1, 0x2800, 0x2600);
     if (g_cvprog_d && g_ab != 5) {   /* pass 1: depth -> RGB (abtest.txt 5 = RGB 0 as before) */
         glTexParameteri(0x0DE1, 0x90EA, 0x1902 /* DEPTH_COMPONENT */); glColorMask(1, 1, 1, 0);
-        glUseProgram(g_cvprog_d); glUniform1i(g_cv_dt, 12); glBindVertexArray(g_cvao); glDrawArrays(4, 0, 3); glBindVertexArray(g_vao); }
+        glUseProgram(g_cvprog_d); glUniform1i(g_cv_dt, 12); glBindVertexArray(g_cvao); glDrawArrays(4, 0, 3); glBindVertexArray(g_vao); g_v2b = 0; }
     else { glColorMask(1, 1, 1, 1); glClearColor(0, 0, 0, 0); glClear(0x4000); }
     glTexParameteri(0x0DE1, 0x90EA, 0x1901 /* STENCIL_INDEX */); glColorMask(0, 0, 0, 1);   /* pass 2: stencil -> A */
-    glUseProgram(g_cvprog); glUniform1i(g_cv_st, 12); glBindVertexArray(g_cvao); glDrawArrays(4, 0, 3); glBindVertexArray(g_vao);
+    glUseProgram(g_cvprog); glUniform1i(g_cv_st, 12); glBindVertexArray(g_cvao); glDrawArrays(4, 0, 3); glBindVertexArray(g_vao); g_v2b = 0;
     glColorMask(1, 1, 1, 1);
     glTexParameteri(0x0DE1, 0x90EA, 0x1902 /* DEPTH_COMPONENT */); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2800, 0x2601);
     g_curp = 0; g_hs_surf = g_hs_rast = 0; g_r->pad[48]++;
@@ -1027,6 +1028,13 @@ static u32 cr_put(const void *src) {   /* copies 3 KB of constants into the ring
 static u32 g_cd_lo = 0, g_cd_hi = 192;   /* changed slots not yet in the buffer */
 static void ubo_sync(void) { if (g_cr_map) { if (g_cbgen != g_vcgen) { cr_put(g_vc); g_cbgen = g_vcgen; } return; } if (g_cd_hi > g_cd_lo) { glBindBuffer(0x8A11, g_ubo); glBufferSubData_(0x8A11, g_cd_lo * 16, (g_cd_hi - g_cd_lo) * 16, &g_vc[g_cd_lo][0]); g_cd_lo = 192; g_cd_hi = 0; } }
 static GLuint g_fsobj, g_vao2, g_vbo2, g_ibo;
+/* Dec 16: indexed draws set all 16 attributes (~35 GL calls) every time; the driver's own thread was the limit at 3,000 draws a frame. Now only
+   what differs from the last indexed draw is set. g_va2 = what g_vao2 holds, g_va2s: 0 unknown, 1 array, 2 constant; g_v2b: g_vao2 is the bound
+   one (gl_pump goes back to g_vao before other commands); g_v2ibo: its index buffer. oldattribs.txt (read every second) = set everything. */
+typedef struct { GLuint buf, type; GLint size, norm, stride; u32 off; f32 c[4]; } VA2;
+static VA2 g_va2[16]; static u8 g_va2s[16]; static GLuint g_v2ibo;
+static void va2_forget(void) { for (u32 i = 0; i < 16; i++) g_va2s[i] = 0; g_v2ibo = 0; }
+static void va2_leave(void) { if (g_v2b) { g_v2b = 0; glBindVertexArray(g_vao); } }
 static char g_src[65536]; static u32 g_srcn;
 static void ap(const char *s) { while (*s && g_srcn < sizeof g_src - 1) g_src[g_srcn++] = *s++; g_src[g_srcn] = 0; }
 static void apd(u32 v) { char b[12]; int i = 11; b[i] = 0; do { b[--i] = '0' + v % 10; v /= 10; } while (v); ap(b + i); }
@@ -1128,20 +1136,27 @@ static void fetch(u32 i, u32 idx, f32 *c) {
     }
 }
 static long long g_pr_t[28], g_pmk; static u32 g_pr_n[28], g_pr_w[28];
-/* GPU time per command type (perf panel on): every 8th command of a type is wrapped in a GL_TIME_ELAPSED query; results are
-   collected later (never waited for) and scaled by 8. */
+/* GPU time per command type (perf panel on): every 64th command of a type is wrapped in a GL_TIME_ELAPSED query; results are
+   collected later (never waited for) and scaled by 64. */
 #define GQN 256
 static GLuint g_gq[GQN]; static u8 g_gq_type[GQN]; static u32 g_gq_head, g_gq_tail, g_gq_cnt[16]; static unsigned long long g_gpu_ns[16];
-#define PMS { QueryPerformanceCounter(&g_pmk); }
-#define PM(slot) { long long t_; QueryPerformanceCounter(&t_); g_pr_t[slot] += t_ - g_pmk; g_pr_n[slot]++; g_pmk = t_; }
-#define PT0 long long pt0_; QueryPerformanceCounter(&pt0_);
-#define PT1(slot) { long long pt1_; QueryPerformanceCounter(&pt1_); g_pr_t[slot] += pt1_ - pt0_; g_pr_n[slot]++; }
+/* Dec 16: these clock reads (about 25 per draw) and the GPU timers below cost ~9% of the viewer's time in busy scenes: the detailed slots are
+   measured only in every 8th frame (g_prof, set after a flip) and scaled by 8 in prof_report. */
+static int g_prof;
+#define PMS { if (g_prof) QueryPerformanceCounter(&g_pmk); }
+#define PM(slot) { if (g_prof) { long long t_; QueryPerformanceCounter(&t_); g_pr_t[slot] += (t_ - g_pmk) * 8; g_pr_n[slot] += 8; g_pmk = t_; } }
+#define PT0 long long pt0_ = 0; if (g_prof) QueryPerformanceCounter(&pt0_);
+#define PT1(slot) { if (g_prof) { long long pt1_; QueryPerformanceCounter(&pt1_); g_pr_t[slot] += (pt1_ - pt0_) * 8; g_pr_n[slot] += 8; } }
 static f32 *g_stage; static u32 *g_idxb;
 /* vertex data cache (Milestone 81): one GL buffer per Xbox memory range, re-uploaded only when its contents change
    (fingerprint: 128 sampled words and both ends) */
 typedef struct { u32 lo, hi, hash, used, checked, stable; GLuint buf; } VCACHE;
 static u32 g_draw_seq;   /* bumped at every flip: a range is re-hashed once per game frame */
-#define NVC 1024
+#define NVC 4096   /* Dec 16: was 1024, searched from the start at every draw */
+#define VHN 4096
+static u16 g_vhead[VHN], g_vnext[NVC], g_nhead[VHN], g_nnext[NVC]; static u32 g_vcount, g_ncount;   /* chains of entry + 1 */
+static u32 vhx(u32 a, u32 b) { u32 h = (a * 2654435761u) ^ (b * 2246822519u); return (h ^ (h >> 15)) % VHN; }
+static void vunlink(u16 *head, u16 *next, u32 k) { for (u16 *p = head; *p; p = &next[*p - 1]) if (*p == k + 1) { *p = next[k]; return; } }
 static VCACHE g_vcache[NVC];
 static int g_hashall;   /* hashall.txt (at start): check every range every frame, as before */
 static u32 vhash_old(u32 lo, u32 hi);
@@ -1163,41 +1178,53 @@ static u32 vhash_old(u32 lo, u32 hi) {   /* Milestone 87: the whole range (a 128
    (~43 fps). Now each kind writes into one 8 MB buffer at a moving offset and the buffer is only renewed (orphaned) when full.
    oldupload.txt (read every second) = the old per-draw glBufferData. */
 #define SRING_SZ (8u << 20)
-typedef struct { GLuint buf; u32 off; } SRING;
+/* Dec 16: with GL 4.4 the rings are persistently mapped: the data is copied straight into them (glBufferSubData cost ~9% of the viewer's time at
+   2,700 draws a frame). 3 segments of 8 MB; a segment is written again only after the fence set behind its last draw has passed.
+   noringmap.txt (at start) = glBufferSubData. */
+typedef struct { GLuint buf; u32 off; u8 *map; u32 seg; void *fence[3]; } SRING;
 static SRING g_sr_idx, g_sr_imm;
 static int sring_on(void) { static u32 tl, old; u32 now = GetTickCount(); if (now - tl > 1000) { tl = now; old = GetFileAttributesA("oldupload.txt") != 0xFFFFFFFF; } return !old && glBufferSubData_; }
-static u32 sring_put(SRING *r, GLenum target, u32 size, const void *data) {   /* the buffer is left bound to target; returns the offset */
-    if (!r->buf) { glGenBuffers(1, &r->buf); glBindBuffer(target, r->buf); glBufferData(target, SRING_SZ, 0, 0x88E0); r->off = 0; }
-    else glBindBuffer(target, r->buf);
+static u32 sring_put(SRING *r, GLenum target, u32 size, const void *data) {   /* returns the offset; the buffer is bound to target only without the mapping */
+    if (!r->buf) { glGenBuffers(1, &r->buf); glBindBuffer(target, r->buf); r->off = 0;
+        if (glBufferStorage_ && glMapBufferRange_ && glFenceSync_ && glClientWaitSync_ && glDeleteSync_ && GetFileAttributesA("noringmap.txt") == 0xFFFFFFFF) {
+            glBufferStorage_(target, SRING_SZ * 3, 0, 0x2 | 0x40 | 0x80 /* WRITE | PERSISTENT | COHERENT */); r->map = glMapBufferRange_(target, 0, SRING_SZ * 3, 0x2 | 0x40 | 0x80);
+            if (!r->map) { glDeleteBuffers(1, &r->buf); glGenBuffers(1, &r->buf); glBindBuffer(target, r->buf); } }
+        if (!r->map) glBufferData(target, SRING_SZ, 0, 0x88E0); }
+    else if (!r->map) glBindBuffer(target, r->buf);
     u32 o = (r->off + 63) & ~63u;
+    if (r->map) {
+        if (o + size > (r->seg + 1) * SRING_SZ) { if (r->fence[r->seg]) glDeleteSync_(r->fence[r->seg]); r->fence[r->seg] = glFenceSync_(0x9117, 0); r->seg = (r->seg + 1) % 3; o = r->seg * SRING_SZ;
+            if (r->fence[r->seg]) { glClientWaitSync_(r->fence[r->seg], 1 /* FLUSH */, 1000000000ull); glDeleteSync_(r->fence[r->seg]); r->fence[r->seg] = 0; } }
+        cpy(r->map + o, data, size); r->off = o + size; return o; }
     if (o + size > SRING_SZ) { glBufferData(target, SRING_SZ, 0, 0x88E0); o = 0; }   /* full: fresh storage; the GPU keeps reading the old */
     glBufferSubData_(target, o, size, data); r->off = o + size; return o; }
 static GLuint vbuf_get(u32 lo, u32 hi) {
-    VCACHE *e = 0, *old = &g_vcache[0];
-    for (u32 i = 0; i < NVC; i++) { VCACHE *c = &g_vcache[i]; if (c->buf && c->lo == lo && c->hi == hi) { e = c; break; } if (!c->buf) { if (!old->buf || 1) { old = c; break; } } if (c->used < old->used) old = c; }
+    VCACHE *e = 0; u32 hb = vhx(lo, hi);
+    for (u32 k = g_vhead[hb]; k; k = g_vnext[k - 1]) { VCACHE *c = &g_vcache[k - 1]; if (c->lo == lo && c->hi == hi) { e = c; break; } }
     if (e && e->used == g_frame && e->checked == g_draw_seq) return e->buf;   /* already checked since the last game flip */
     /* performance: data unchanged for 30 checks is checked every 8th frame (staggered by address); a change brings it back to every frame */
     if (e && e->stable >= 30 && ((g_draw_seq + (lo >> 8)) & 7) && !g_hashall) { e->used = g_frame; e->checked = g_draw_seq; return e->buf; }
     u32 h = vhash(lo, hi);
     if (e && e->hash == h) { e->used = g_frame; e->checked = g_draw_seq; if (e->stable < 1000) e->stable++; return e->buf; }
-    if (!e) { e = old; if (!e->buf) glGenBuffers(1, &e->buf); e->lo = lo; e->hi = hi; }
+    if (!e) { u32 k = 0; if (g_vcount < NVC) k = g_vcount++; else { for (u32 i = 1; i < NVC; i++) if (g_vcache[i].used < g_vcache[k].used) k = i; vunlink(&g_vhead[vhx(g_vcache[k].lo, g_vcache[k].hi)], g_vnext, k); }
+        e = &g_vcache[k]; if (!e->buf) glGenBuffers(1, &e->buf); e->lo = lo; e->hi = hi; g_vnext[k] = g_vhead[hb]; g_vhead[hb] = (u16)(k + 1); }
     e->hash = h; e->used = g_frame; e->checked = g_draw_seq; e->stable = 0;
     glBindBuffer(0x8892, e->buf); glBufferData(0x8892, hi - lo, PHYS(lo), 0x88E4 /* STATIC_DRAW */);
     return e->buf;
 }
 static void fetch(u32 i, u32 idx, f32 *c);
 typedef struct { u32 src, end, stride, nv, hash, used, checked, stable; GLuint buf; } NCACHE;
-#define NCC 512
+#define NCC 4096   /* Dec 16: was 512; a view with more meshes than that threw out and unpacked normals again at every draw */
 static NCACHE g_ncache[NCC];
 static GLuint cmp_get(u32 attr, u32 src, u32 end, u32 stride, u32 nv, u32 mn) {
-    NCACHE *e = 0, *old = &g_ncache[0];
-    for (u32 k = 0; k < NCC; k++) { NCACHE *c = &g_ncache[k]; if (c->buf && c->src == src && c->end == end && c->stride == stride && c->nv == nv) { e = c; break; }
-        if (!c->buf) { old = c; break; } if (c->used < old->used) old = c; }
+    NCACHE *e = 0; u32 hb = vhx(src, end ^ nv);
+    for (u32 k = g_nhead[hb]; k; k = g_nnext[k - 1]) { NCACHE *c = &g_ncache[k - 1]; if (c->src == src && c->end == end && c->stride == stride && c->nv == nv) { e = c; break; } }
     if (e && e->used == g_frame && e->checked == g_draw_seq) return e->buf;
     if (e && e->stable >= 30 && ((g_draw_seq + (src >> 8)) & 7) && !g_hashall) { e->used = g_frame; e->checked = g_draw_seq; return e->buf; }
     u32 h = vhash(src & ~3u, (end + 3) & ~3u);
     if (e && e->hash == h) { e->used = g_frame; e->checked = g_draw_seq; if (e->stable < 1000) e->stable++; return e->buf; }
-    if (!e) { e = old; if (!e->buf) glGenBuffers(1, &e->buf); e->src = src; e->end = end; e->stride = stride; e->nv = nv; }
+    if (!e) { u32 k = 0; if (g_ncount < NCC) k = g_ncount++; else { for (u32 i = 1; i < NCC; i++) if (g_ncache[i].used < g_ncache[k].used) k = i; vunlink(&g_nhead[vhx(g_ncache[k].src, g_ncache[k].end ^ g_ncache[k].nv)], g_nnext, k); }
+        e = &g_ncache[k]; if (!e->buf) glGenBuffers(1, &e->buf); e->src = src; e->end = end; e->stride = stride; e->nv = nv; g_nnext[k] = g_nhead[hb]; g_nhead[hb] = (u16)(k + 1); }
     e->hash = h; e->used = g_frame; e->checked = g_draw_seq; e->stable = 0;
     f32 *t = g_stage; if (nv > 262144) nv = 262144; for (u32 v = 0; v < nv; v++) fetch(attr, mn + v, t + v * 4);
     glBindBuffer(0x8892, e->buf); glBufferData(0x8892, nv * 16, t, 0x88E4 /* STATIC_DRAW */);
@@ -1322,7 +1349,7 @@ static int razor_draw(u32 mode, u32 n, u32 nv, u32 mn, u32 mx, f32 *inl) {   /* 
     else glVertexAttrib4fv(9, uv);
     glDrawArrays(4 /* TRIANGLES */, 0, g_rz_n);
     if (tx) { glBindTexture(0x0DE1, (GLuint)was); glDisableVertexAttribArray(9); }
-    glBindVertexArray(g_vao); g_r->draws++; return 1; }
+    glBindVertexArray(g_vao); g_v2b = 0; va2_forget(); g_r->draws++; return 1; }
 /* ---- Milestone 102: the camera-collision probe ----
    The loader (input.c cam_probe_send) puts a matrix in RING pad[64..79] each frame: a small view (16x16, 10 degrees) from the
    player's pivot toward where the camera wants to be. Every solid 3D draw on the 640x480 screen (depth test and depth writes on,
@@ -1554,7 +1581,7 @@ static void do_draw_idx(u32 mode, u32 n, u32 mn, u32 mx, f32 *inl, u32 *idx) {
                     for (int z = 0; z < 11; z++) { u32 vv = vals[z]; char d[12]; int zz = 0; do d[zz++] = (char)(0x30 + vv % 10); while (vv /= 10); while (zz) tx[q++] = d[--zz]; tx[q++] = 0x20; } tx[q++] = 0x0D; tx[q++] = 0x0A;
                     HANDLE fh = CreateFileA("hud_log.txt", 0x04, 1, 0, 4, 0x80, 0); if (fh != (HANDLE)-1) { DWORD w; WriteFile(fh, tx, q, &w, 0); CloseHandle(fh); } } } } }
     PM(16)
-    glBindVertexArray(g_vao2); glBindBuffer(0x8892, g_vbo2);
+    if (!g_v2b) { glBindVertexArray(g_vao2); g_v2b = 1; }
     /* attributes with arrays (Milestone 81): the raw Xbox bytes are uploaded and OpenGL reads the formats itself;
        ranges that overlap or lie close together (interleaved buffers) are uploaded once. CMP normals are converted. */
     u32 lo[16], hi[16], grp[16], ng = 0, glo[16], ghi[16], gpos[16], tot = 0, cmpbase = 0;
@@ -1581,28 +1608,34 @@ static void do_draw_idx(u32 mode, u32 n, u32 mn, u32 mx, f32 *inl, u32 *idx) {
             if (cpos + nv * 16 > 16 * 262144 * 16) break; lo[i] = cpos; cbuf[i] = g_vbo2; for (u32 v = 0; v < nv; v++) fetch(i, mn + v, (f32 *)(st + cpos + v * 16)); cpos += nv * 16; ncmp++; } }
     if (cpos) { glBindBuffer(0x8892, g_vbo2); glBufferData(0x8892, cpos, st, 0x88E0); }
     PM(17)
+    GLuint abuf = 0xFFFFFFFF; static u32 all, tla; { u32 now = GetTickCount(); if (now - tla > 1000) { tla = now; all = GetFileAttributesA("oldattribs.txt") != 0xFFFFFFFF; } }
     for (u32 i = 0; i < 16; i++) {
         u32 f = K(0x1760 + i * 4), type = f & 0xF, size = (f >> 4) & 0xF, stride = (f >> 8) & 0xFF;
-        if (size && type == 6) { glBindBuffer(0x8892, cbuf[i]); glEnableVertexAttribArray(i); glVertexAttribPointer(i, 4, 0x1406, 0, 16, (void *)lo[i]); continue; }
-        if (!size || grp[i] == 0xFFFFFFFF) { glDisableVertexAttribArray(i); glVertexAttrib4fv(i, inl + i * 4); continue; }
-        glBindBuffer(0x8892, gbuf[grp[i]]);
-        void *o = (void *)(lo[i] - glo[grp[i]]);
-        glEnableVertexAttribArray(i);
-        switch (type) {
-        case 0: if (size == 4) glVertexAttribPointer(i, 0x80E1 /* GL_BGRA */, 0x1401, 1, stride, o); else glVertexAttribPointer(i, size, 0x1401, 1, stride, o); break;
-        case 4: glVertexAttribPointer(i, size, 0x1401, 1, stride, o); break;
-        case 1: glVertexAttribPointer(i, size, 0x1402 /* SHORT */, 1, stride, o); break;
-        case 5: glVertexAttribPointer(i, size, 0x1402, 0, stride, o); break;
-        case 2: glVertexAttribPointer(i, size, 0x1406, 0, stride, o); break;
-        default: glDisableVertexAttribArray(i); glVertexAttrib4fv(i, inl + i * 4); break;
-        }
+        GLuint b = 0, gt = 0x1406; GLint sz = (GLint)size, nrm = 0, str = (GLint)stride; u32 off = 0; VA2 *c = &g_va2[i];
+        if (size && type == 6) { b = cbuf[i]; sz = 4; str = 16; off = lo[i]; }
+        else if (size && grp[i] != 0xFFFFFFFF) { b = gbuf[grp[i]]; off = lo[i] - glo[grp[i]];
+            switch (type) {
+            case 0: gt = 0x1401; nrm = 1; if (size == 4) sz = 0x80E1 /* GL_BGRA */; break;
+            case 4: gt = 0x1401; nrm = 1; break;
+            case 1: gt = 0x1402 /* SHORT */; nrm = 1; break;
+            case 5: gt = 0x1402; break;
+            case 2: break;
+            default: b = 0; break; } }
+        if (!b) { const u32 *x = inl ? (const u32 *)(inl + i * 4) : 0, *y = (const u32 *)c->c;
+            if (g_va2s[i] == 2 && !all && x[0] == y[0] && x[1] == y[1] && x[2] == y[2] && x[3] == y[3]) continue;
+            if (g_va2s[i] != 2 || all) glDisableVertexAttribArray(i);
+            glVertexAttrib4fv(i, inl + i * 4); for (int k = 0; k < 4; k++) c->c[k] = inl[i * 4 + k]; g_va2s[i] = 2; continue; }
+        if (g_va2s[i] == 1 && !all && c->buf == b && c->off == off && c->stride == str && c->size == sz && c->type == gt && c->norm == nrm) continue;
+        if (abuf != b) { glBindBuffer(0x8892, b); abuf = b; }
+        if (g_va2s[i] != 1 || all) glEnableVertexAttribArray(i);
+        glVertexAttribPointer(i, sz, gt, nrm, str, (void *)off); g_va2s[i] = 1; c->buf = b; c->off = off; c->stride = str; c->size = sz; c->type = gt; c->norm = nrm;
     }    PM(18) { PT0 for (u32 k = 0; k < n; k++) g_idxb[k] = idx[k] - mn;
     u32 ioff = 0;
-    if (n * 4 <= SRING_SZ && sring_on()) ioff = sring_put(&g_sr_idx, 0x8893, n * 4, g_idxb);
-    else { glBindBuffer(0x8893, g_ibo); glBufferData(0x8893, n * 4, g_idxb, 0x88E0); }
+    if (n * 4 <= SRING_SZ && sring_on()) { ioff = sring_put(&g_sr_idx, 0x8893, n * 4, g_idxb); if (g_v2ibo != g_sr_idx.buf) { g_v2ibo = g_sr_idx.buf; glBindBuffer(0x8893, g_v2ibo); } }
+    else { g_v2ibo = 0; glBindBuffer(0x8893, g_ibo); glBufferData(0x8893, n * 4, g_idxb, 0x88E0); }
     glDrawElements(mode - 1, n, 0x1405 /* UNSIGNED_INT */, (void *)ioff); PT1(14) }
     { PT0 probe_attrs(lo, glo, grp, gbuf, inl); probe_draw(1, mode, n, 0); PT1(15) }   /* Milestone 102 */
-    PMS glBindVertexArray(g_vao); g_r->draws++; PM(23)
+    PMS g_r->draws++; PM(23)
 }
 static void hud_move(f32 *v, u32 n, u32 stride, u32 mode);
 static u32 g_hud_corner;   /* set by hud_move: this draw is the radar or the health bar */
@@ -1769,8 +1802,8 @@ static void do_draw_imm(u32 mode, u32 n, f32 *v) {
         if (!vao_imm || imm_buf != g_sr_imm.buf) { if (!vao_imm) glGenVertexArrays(1, &vao_imm); imm_buf = g_sr_imm.buf; glBindVertexArray(vao_imm); glBindBuffer(0x8892, imm_buf);
             for (u32 i = 0; i < 16; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, 4, 0x1406, 0, 256, (void *)(i * 16)); } }
         glBindVertexArray(vao_imm); glDrawArrays(mode - 1, o / 256, n); probe_draw(0, mode, n, v); glBindVertexArray(g_vao); g_r->draws++; return; }
-    glBindVertexArray(g_vao2); u32 voff = 0;
-    if (n * 256 <= SRING_SZ && sring_on()) voff = sring_put(&g_sr_imm, 0x8892, n * 256, v);   /* streaming ring (Nov 23) */
+    glBindVertexArray(g_vao2); va2_forget(); u32 voff = 0;
+    if (n * 256 <= SRING_SZ && sring_on()) { voff = sring_put(&g_sr_imm, 0x8892, n * 256, v); glBindBuffer(0x8892, g_sr_imm.buf); }   /* streaming ring (Nov 23) */
     else { glBindBuffer(0x8892, g_vbo2); glBufferData(0x8892, n * 256, v, 0x88E0); }
     for (u32 i = 0; i < 16; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, 4, 0x1406, 0, 256, (void *)(voff + i * 16)); }
     glDrawArrays(mode - 1, 0, n);
@@ -3110,13 +3143,14 @@ static void zrep_write(u32 addr, u32 cnt) {
             lg[q++] = (char)(0x30 + (addr >> 12) % 16 + ((addr >> 12) % 16 > 9 ? 7 : 0)); lg[q++] = (char)(0x30 + (addr >> 8) % 16 + ((addr >> 8) % 16 > 9 ? 7 : 0)); lg[q++] = (char)(0x30 + (addr >> 4) % 16 + ((addr >> 4) % 16 > 9 ? 7 : 0)); lg[q++] = 0x3A;
             do d[z++] = (char)(0x30 + v % 10); while (v /= 10); while (z) lg[q++] = d[--z]; lg[q++] = 0x20; n++;
             if (n == 3000) { HANDLE fh = CreateFileA("report_log.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (fh != (HANDLE)-1) { DWORD w; WriteFile(fh, lg, q, &w, 0); CloseHandle(fh); } } } } } }
+static int g_zreal;   /* realquads.txt, read every second (Dec 16: it was looked for at every test, ~20,000 times a second, 3% of the viewer) */
 static void do_zpass(u32 op, u32 arg) {
-    { static u32 tz; u32 now = GetTickCount(); if (g_zsync == 2 || now - tz > 1000) { tz = now; g_zsync = GetFileAttributesA("zsync.txt") != 0xFFFFFFFF; } }   /* live A/B */
+    { static u32 tz; u32 now = GetTickCount(); if (g_zsync == 2 || now - tz > 1000) { tz = now; g_zsync = GetFileAttributesA("zsync.txt") != 0xFFFFFFFF; g_zreal = GetFileAttributesA("realquads.txt") != 0xFFFFFFFF; } }   /* live A/B */
     if (g_zmin == 2) { g_zmin = GetFileAttributesA("minreports.txt") != 0xFFFFFFFF ? 1 : 0;
         HANDLE f = CreateFileA("fixedreports.txt", 0x80000000, 1, 0, 3, 0x80, 0); if (f != (HANDLE)-1) { char t[16]; DWORD n = 0; ReadFile(f, t, 15, &n, 0); CloseHandle(f); u32 v = 0; for (DWORD k = 0; k < n; k++) if (t[k] >= 0x30 && t[k] <= 0x39) v = v * 10 + t[k] - 0x30; g_zfixed = v ? v : 100000; } }
     if (op == 0) { zq_stop(); g_zbase = g_zseg; g_zdraws = g_zverts = 0; zq_start(); }
     else if (op == 1) { if (arg) { g_zon = 1; zq_start(); } else { zq_stop(); g_zon = 0; } }
-    else if (op == 2 && arg + 16 <= 0x4000000 && g_zprim == 6 && g_zverts == 18 && GetFileAttributesA("realquads.txt") == 0xFFFFFFFF) {
+    else if (op == 2 && arg + 16 <= 0x4000000 && g_zprim == 6 && g_zverts == 18 && !g_zreal) {
         zq_stop(); g_zkind = 6u << 16 | 18u; zrep_write(arg, 0); zq_start(); }   /* terrain box test: its fixed count at once (performance) */
     else if (op == 2 && arg + 16 <= 0x4000000) { zq_stop(); g_r->pad[43]++;
         /* the game's D3D marks a pending report with word 3 = 0xFFFFFFFF (count 0): it stays so until zrep_write fills in the count */
@@ -3197,7 +3231,7 @@ static void prof_report(void) {
         o = pf_str(o, "  probe: groups "); o = pf_num(o, g_pN); o = pf_str(o, " draws/replay "); o = pf_num(o, g_pk_frames ? g_pk_recs / g_pk_frames : 0);
         o = pf_str(o, " us/replay "); o = pf_num(o, g_pk_frames ? (u32)(g_pk_t5 * 1000000 / g_pf_qf / g_pk_frames) : 0); o = pf_str(o, "\r\n");
         o -= 2; o = pf_str(o, " readpixels ms/s "); o = pf_num(o, (u32)(g_pk_rp * 1000 / el));
-        o = pf_str(o, "  batch: draws "); o = pf_num(o, g_bj_n); o = pf_str(o, " clean "); o = pf_num(o, g_bj_clean); o = pf_str(o, " addr-only "); o = pf_num(o, g_bj_addr); o = pf_str(o, "\r\n");
+        o = pf_str(o, "  batch (every 8th frame): draws "); o = pf_num(o, g_bj_n); o = pf_str(o, " clean "); o = pf_num(o, g_bj_clean); o = pf_str(o, " addr-only "); o = pf_num(o, g_bj_addr); o = pf_str(o, "\r\n");
         g_bj_n = g_bj_clean = g_bj_addr = 0;
         {   /* the 12 registers changed most often in this period (byte offset x 4 = method): batch_regs.txt, appended */
             static char t[600]; char *w = t; w = pf_str(w, "regs:"); for (int k = 0; k < 12; k++) { u32 bi = 0, bv = 0; for (u32 r = 0; r < 0x800; r++) if (g_bj_reg[r] > bv) { bv = g_bj_reg[r]; bi = r; } if (!bv) break;
@@ -3226,14 +3260,17 @@ int gl_pump(void) {
     { static long long qf; long long now; if (!qf) QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&now);
       if (g_pump_end) { u32 ms = (u32)((now - g_pump_end) * 1000 / qf); if (ms > 25) hitch_line("gap", 0, ms); } }   /* time outside the pump */
     if (g_zrh != g_zrt) { static u32 fl; if (g_r->rpos == g_r->wpos && fl != g_zrt) { fl = g_zrt; glFlush(); } zq_poll(0); }   /* pixel counts the GPU has finished (the game may be waiting for one) */
-    u32 t0 = GetTickCount(), did = 0;
+    u32 t0 = GetTickCount(), did = 0; long long pq0; QueryPerformanceCounter(&pq0);
     while (g_r->rpos != g_r->wpos && GetTickCount() - t0 < 10) {
         u32 p = g_r->rpos, h = g_rb[p], type = h >> 24, len = h & 0xFFFFFF;
         if (type == CMD_WRAP) { g_r->rpos = 0; continue; }
         if (!len) { info(" bad command"); g_r->gl_ok = 0; return 0; }
-        u32 *a = &g_rb[p + 1]; long long pq0; QueryPerformanceCounter(&pq0);
-        int gq = -1; if (g_perf_on > 0 && type < 12 && type != CMD_FLIP && type != CMD_ZPASS && (++g_gq_cnt[type] & 7) == 0 && g_gq_head - g_gq_tail < GQN) {
+        u32 *a = &g_rb[p + 1];   /* pq0: the end of the command before */
+        int gq = -1; if (g_perf_on > 0 && type < 12 && type != CMD_FLIP && type != CMD_ZPASS && (++g_gq_cnt[type] & 63) == 0 && g_gq_head - g_gq_tail < GQN) {
             u32 k = g_gq_head % GQN; if (!g_gq[k]) glGenQueries(1, &g_gq[k]); g_gq_type[k] = (u8)type; glBeginQuery(0x88BF /* TIME_ELAPSED */, g_gq[k]); gq = (int)k; g_gq_head++; }
+        if (type == CMD_DRAW || type == CMD_CLEAR || type == CMD_FLIP || type == CMD_DRAW_IMM) { va2_leave();
+            if (type == CMD_DRAW_IMM) { for (u32 i = 0; i < 16; i++) if (g_va2s[i] == 2) g_va2s[i] = 0; }   /* drawing from arrays may change the constants */
+            else va2_forget(); }
         switch (type) {
         case CMD_STATE: cpy(g_kel, a, 0x2000); g_state_ok = 0; break;
         case CMD_STATE_DELTA: {   /* Nov 23: only registers apply_state reads make it run again. The busy mission changed the constant upload
@@ -3260,18 +3297,18 @@ int gl_pump(void) {
                (same program, state, textures, vertex arrays - only constants and indices differ); "addr" also allows state changes that touch
                nothing but the vertex array addresses (0x1720-0x175C). Counts go into the perf_profile.txt line. */
             static int clean, addr;
-            if (type == CMD_DRAW_IDX) { g_bj_n++; if (clean) g_bj_clean++; else if (addr) g_bj_addr++; clean = 1; addr = 1; }
+            if (!g_prof) ; else if (type == CMD_DRAW_IDX) { g_bj_n++; if (clean) g_bj_clean++; else if (addr) g_bj_addr++; clean = 1; addr = 1; }
             else if (type == CMD_STATE_DELTA) { int real = 0, vaddr = 0; for (u32 q = 0; q + 2 <= len - 1; q += 2) { u32 ix = a[q]; if (ix < 0x800) g_bj_reg[ix]++;
                     if (ix >= 0x5C8 && ix <= 0x5D7) vaddr = 1; else if (!((ix >= 0x2C0 && ix <= 0x2FF) || (ix >= 0x5D8 && ix <= 0x6BF))) real = 1; }
                 if (real) { clean = 0; addr = 0; } else if (vaddr) clean = 0; }   /* constant window / index / inline data alone keep a draw "clean" */
             else if (type != CMD_CONST && type != CMD_FENCE) { clean = 0; addr = 0; } }
         { long long pq1; QueryPerformanceCounter(&pq1); if (type < 12) { g_pr_t[type] += pq1 - pq0; g_pr_n[type]++; g_pr_w[type] += len; }
-          hitch_check(pq1 - pq0, type); }
+          hitch_check(pq1 - pq0, type); pq0 = pq1; if (type == CMD_FLIP) g_prof = g_perf_on > 0 && !(g_frame & 7); }
         __sync_synchronize(); g_r->rpos = p + len; did = 1;
     }
     while (g_gq_tail != g_gq_head) { u32 k = g_gq_tail % GQN; GLuint av = 0; glGetQueryObjectuiv(g_gq[k], 0x8867 /* RESULT_AVAILABLE */, &av); if (!av) break;
-        GLuint ns = 0; glGetQueryObjectuiv(g_gq[k], 0x8866 /* RESULT */, &ns); g_gpu_ns[g_gq_type[k]] += (unsigned long long)ns * 8; g_gq_tail++; }
-    prof_report();
+        GLuint ns = 0; glGetQueryObjectuiv(g_gq[k], 0x8866 /* RESULT */, &ns); g_gpu_ns[g_gq_type[k]] += (unsigned long long)ns * 64; g_gq_tail++; }
+    va2_leave(); prof_report();
     QueryPerformanceCounter(&g_pump_end);
     return did;
 }
