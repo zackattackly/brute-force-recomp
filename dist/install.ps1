@@ -1,5 +1,5 @@
 ﻿# Brute Force PC recomp - installer.
-# Copies the loader to %LOCALAPPDATA%\BruteForceRecomp, finds your own copy of the game, sets up online play if you want it,
+# Copies the loader to a folder you choose (default %LOCALAPPDATA%\BruteForceRecomp; everything the game writes stays in it), finds your own copy of the game, sets up online play if you want it,
 # and puts a "Brute Force" shortcut on the desktop. Nothing from the game itself is in this download: it runs your copy.
 param([string]$Target = "$env:LOCALAPPDATA\BruteForceRecomp", [switch]$NoShortcut, [string]$GameFolder = "", [string]$Online = "", [switch]$Update)   # -Update: from update.ps1, no questions
 $ErrorActionPreference = 'Stop'
@@ -11,6 +11,31 @@ Write-Host "  ---------------------------------"
 Write-Host ""
 
 function Test-GameFolder([string]$p) { return $p -and (Test-Path (Join-Path $p 'default.xbe')) -and (Test-Path (Join-Path $p 'data\common.tgz')) }
+
+# 0. Dec 17: where to install. Asked unless -Target was given or this is an update (update.ps1 passes the folder it runs from).
+#    The default is the folder the desktop shortcut already points to, else %LOCALAPPDATA%\BruteForceRecomp.
+if (-not $Update -and -not $PSBoundParameters.ContainsKey('Target')) {
+    try { $old = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Brute Force.lnk')).TargetPath
+          if ($old -and (Test-Path $old) -and (Split-Path $old -Leaf) -eq 'play.bat') { $Target = Split-Path $old -Parent } } catch {}
+    while ($true) {
+        Write-Host "  Install folder: $Target" -ForegroundColor White
+        Write-Host "  Everything goes in this folder: the program, your saves, settings and logs."
+        $a = (Read-Host "  Press Enter to use it, B to browse for another folder, or type a folder path").Trim().Trim('"')
+        if ($a -eq '') { break }
+        if ($a -match '^[Bb]$') {
+            Add-Type -AssemblyName System.Windows.Forms
+            $fd = New-Object System.Windows.Forms.FolderBrowserDialog
+            $fd.Description = "Pick where to install Brute Force (a folder named BruteForceRecomp is made inside it)"
+            if ($fd.ShowDialog() -ne 'OK') { continue }
+            $a = Join-Path $fd.SelectedPath 'BruteForceRecomp'
+        }
+        try { $a = [IO.Path]::GetFullPath($a) } catch { Write-Host "  That is not a folder path." -ForegroundColor Yellow; continue }
+        try { New-Item -ItemType Directory -Force $a | Out-Null; $t = Join-Path $a 'bf_write_test.tmp'; Set-Content $t 'x' -ErrorAction Stop; Remove-Item $t }
+        catch { Write-Host "  Can't write to $a (pick a folder you own, not Program Files)." -ForegroundColor Yellow; continue }
+        $Target = $a; break
+    }
+    Write-Host ""
+}
 
 # 1. the files
 if (Get-Process bflaunch -ErrorAction SilentlyContinue) { Write-Host "  The game is running. Close it first, then run the installer again." -ForegroundColor Yellow; Stop-Here }

@@ -6,8 +6,10 @@ folder (the folder that holds default.xbe and the data folder). This download co
 
 Install
 -------
-Double-click Install.bat. It finds your game folder (or asks for it) and adds a "Brute Force" shortcut to the desktop and
-Start menu. Run it again any time to change the game folder or to update.
+Double-click Install.bat. It asks where to install (press Enter for the usual folder, B to browse, or type a path, for
+example D:\Games\Brute Force). Everything stays in that folder: the program, your saves, settings and logs. It then finds
+your game folder (or asks for it) and adds a "Brute Force" shortcut to the desktop and Start menu. Run it again any time
+to change the game folder or to update; UPDATE NOW updates the folder it is in.
 
 Playing
 -------
